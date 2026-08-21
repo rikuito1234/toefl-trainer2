@@ -1,0 +1,1619 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<meta name="description" content="Listen and Repeat trainer for the TOEFL iBT 2026 Speaking section."/>
+<title>Listen and Repeat \u2014 TOEFL iBT 2026 trainer</title>
+<style>html,body{margin:0;padding:0;background:#E7EBEA}</style>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@7/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel" data-type="module">
+const { useState, useEffect, useRef, useCallback, useMemo } = React;
+
+/* ============================================================
+   TOEFL 2026 — Listen and Repeat trainer
+   Format modelled on the ETS 2026 Speaking Task 1 spec:
+   7 sentences per set, one scenario + one context picture,
+   audio plays once, short gap, beep, auto-record.
+   Response windows: 8, 8, 10, 10, 10, 12, 12 seconds.
+   Each item scored 0-5 on repeat accuracy + intelligibility.
+   ============================================================ */
+
+const WINDOWS = [8, 8, 10, 10, 10, 12, 12];
+
+const FOCUS = { all: [0,1,2,3,4,5,6], upper: [4,5,6], c2: [6], mid: [2,3,4] };
+
+/* The ETS blueprint grades this task by syntax, not word count: sentences
+   "begin with short, simple sentences containing one independent clause and
+   progress to longer utterances featuring compound verbs, dependent clauses,
+   relative clauses, and complex nominal phrases." */
+const STRUCTURE = {
+  declarative: { label: "simple declarative",    hint: "One clause, nothing to chunk. Missing this is attention, not memory." },
+  list:        { label: "coordinated list",      hint: "Three items in a row. The middle one is what people drop." },
+  modal:       { label: "modal + place adverbial", hint: "The adverbial trails after the object and is easy to lose." },
+  imperative:  { label: "imperative + prohibition", hint: "Two commands joined by \u201cand\u201d. Hold the negative in the second half." },
+  nonfinite:   { label: "non-finite complement", hint: "Avoid/consider/try + -ing. The verb form itself is a scored feature." },
+  fronted:     { label: "fronted phrase",        hint: "The sentence opens before the subject arrives, so the opening decays first." },
+  embedded:    { label: "embedded modifier",     hint: "Subject held open across a modifier before the verb lands. This is the real test." },
+};
+
+/* ---------- content bank: 8 scenarios x 7 graded sentences ---------- */
+
+const SCENARIOS = [
+  {
+    id: "coast",
+    title: "Marine field station",
+    domain: "life sciences",
+    context: "You are learning to brief volunteers at a marine field station. Listen to the supervisor and repeat what she says.",
+    lines: [
+      { text: "The tide turns at noon.", level: "A1", structure: "declarative" },
+      { text: "Nets, buckets, and sample jars are stacked by the steps.", level: "A2", structure: "list" },
+      { text: "You can reach the deeper rock pools further along the shore.", level: "B1", structure: "modal" },
+      { text: "Take a partner with you, and do not step onto the wet rocks.", level: "B1+", structure: "imperative" },
+      { text: "Avoid leaning or kneeling on the seaweed-covered ledges.", level: "B2", structure: "nonfinite" },
+      { text: "For anyone without waterproofs, we keep spare kit in the hut.", level: "B2+", structure: "fronted" },
+      { text: "The field hut, built above the high-tide line, has dry storage.", level: "C1", structure: "embedded" },
+    ],
+  },
+  {
+    id: "office",
+    title: "University careers service",
+    domain: "business",
+    context: "You are learning to advise students at a university careers service. Listen to the adviser and repeat what he says.",
+    lines: [
+      { text: "Your appointment lasts thirty minutes.", level: "A1", structure: "declarative" },
+      { text: "A CV, a cover letter, and the job description are needed.", level: "A2", structure: "list" },
+      { text: "You can book a follow-up session through the online portal.", level: "B1", structure: "modal" },
+      { text: "Upload your documents first, and do not leave the form half finished.", level: "B1+", structure: "imperative" },
+      { text: "Consider applying before the employers close their spring rounds.", level: "B2", structure: "nonfinite" },
+      { text: "For part-time work, the vacancy board lists local roles every Monday.", level: "B2+", structure: "fronted" },
+      { text: "The recruitment fair, held in the sports hall, runs until four.", level: "C1", structure: "embedded" },
+    ],
+  },
+  {
+    id: "library",
+    title: "Historical archive reading room",
+    domain: "history",
+    context: "You are learning to receive researchers in an archive reading room. Listen to the archivist and repeat what she says.",
+    lines: [
+      { text: "The reading room closes at four.", level: "A1", structure: "declarative" },
+      { text: "Pencils, laptops, and cotton gloves are permitted at the desks.", level: "A2", structure: "list" },
+      { text: "You can order documents from the counter beside the main entrance.", level: "B1", structure: "modal" },
+      { text: "Handle the volumes gently, and do not rest anything on an open page.", level: "B1+", structure: "imperative" },
+      { text: "Avoid photographing the manuscripts without asking the duty archivist.", level: "B2", structure: "nonfinite" },
+      { text: "For fragile items, we provide foam cradles and weighted cords.", level: "B2+", structure: "fronted" },
+      { text: "The catalogue, updated every Friday, shows which boxes are on reserve.", level: "C1", structure: "embedded" },
+    ],
+  },
+  {
+    id: "lab",
+    title: "Chemistry teaching laboratory",
+    domain: "life sciences",
+    context: "You are learning to run a session in a teaching laboratory. Listen to the technician and repeat what he says.",
+    lines: [
+      { text: "Goggles are worn at all times.", level: "A1", structure: "declarative" },
+      { text: "Beakers, flasks, and pipettes are kept in the cupboard behind you.", level: "A2", structure: "list" },
+      { text: "You can weigh your sample on the balance nearest the window.", level: "B1", structure: "modal" },
+      { text: "Label every container clearly, and do not pour solvents down the sink.", level: "B1+", structure: "imperative" },
+      { text: "Try warming the mixture slowly before adding the second reagent.", level: "B2", structure: "nonfinite" },
+      { text: "After each experiment, the bench and the fume cupboard need wiping.", level: "B2+", structure: "fronted" },
+      { text: "The waste bottle, stored under the sink, must be sealed after use.", level: "C1", structure: "embedded" },
+    ],
+  },
+  {
+    id: "lecture",
+    title: "Introductory economics lecture",
+    domain: "business",
+    context: "You are learning to open a first-year economics lecture. Listen to the lecturer and repeat what she says.",
+    lines: [
+      { text: "The lecture begins at nine.", level: "A1", structure: "declarative" },
+      { text: "Slides, readings, and past papers are posted on the module page.", level: "A2", structure: "list" },
+      { text: "You can find this curve again in the seminar on Thursday.", level: "B1", structure: "modal" },
+      { text: "Read the chapter beforehand, and do not rely on the lecture alone.", level: "B1+", structure: "imperative" },
+      { text: "Try sketching the diagram yourself before checking the answer.", level: "B2", structure: "nonfinite" },
+      { text: "In the second half, we compare short-run and long-run effects.", level: "B2+", structure: "fronted" },
+      { text: "The problem set, released this afternoon, is due before next Monday.", level: "C1", structure: "embedded" },
+    ],
+  },
+  {
+    id: "museum",
+    title: "Natural history museum gallery",
+    domain: "life sciences",
+    context: "You are learning to welcome groups to a natural history gallery. Listen to the guide and repeat what he says.",
+    lines: [
+      { text: "The gallery opens at ten.", level: "A1", structure: "declarative" },
+      { text: "Coats, umbrellas, and large bags go in the cloakroom.", level: "A2", structure: "list" },
+      { text: "You can photograph the specimens as long as the flash is off.", level: "B1", structure: "modal" },
+      { text: "Stay behind the barrier, and do not lean against the glass cases.", level: "B1+", structure: "imperative" },
+      { text: "Avoid touching the mounted skeletons, including the replicas.", level: "B2", structure: "nonfinite" },
+      { text: "For school groups, we run short talks in the lower gallery.", level: "B2+", structure: "fronted" },
+      { text: "The meteorite display, moved downstairs last week, reopens on Friday.", level: "C1", structure: "embedded" },
+    ],
+  },
+  {
+    id: "airport",
+    title: "Airport security and boarding",
+    domain: "navigational",
+    context: "You are learning to direct passengers through an airport terminal. Listen to the staff member and repeat what she says.",
+    lines: [
+      { text: "Boarding starts in ten minutes.", level: "A1", structure: "declarative" },
+      { text: "Laptops, tablets, and liquids go in a separate tray.", level: "A2", structure: "list" },
+      { text: "You can find your departure gate on the screens by the escalator.", level: "B1", structure: "modal" },
+      { text: "Keep your boarding pass visible, and do not leave any bag unattended.", level: "B1+", structure: "imperative" },
+      { text: "Try removing your belt before you reach the scanner.", level: "B2", structure: "nonfinite" },
+      { text: "For connecting passengers, the transfer desk is past the duty-free shop.", level: "B2+", structure: "fronted" },
+      { text: "The gate, printed on your boarding pass, can change without warning.", level: "C1", structure: "embedded" },
+    ],
+  },
+  {
+    id: "station",
+    title: "Railway station platform",
+    domain: "navigational",
+    context: "You are learning to make announcements on a railway platform. Listen to the member of staff and repeat what he says.",
+    lines: [
+      { text: "This train stops at every station.", level: "A1", structure: "declarative" },
+      { text: "Tickets, passes, and railcards must be scanned at the barrier.", level: "A2", structure: "list" },
+      { text: "You can change for the airport service at the next stop.", level: "B1", structure: "modal" },
+      { text: "Stand behind the yellow line, and do not board before the doors open.", level: "B1+", structure: "imperative" },
+      { text: "Consider using the lift if you are carrying heavy luggage.", level: "B2", structure: "nonfinite" },
+      { text: "During engineering work, the last three services are replaced by buses.", level: "B2+", structure: "fronted" },
+      { text: "The train to Oakfield, delayed by twenty minutes, arrives at platform two.", level: "C1", structure: "embedded" },
+    ],
+  },
+  {
+    id: "housing",
+    title: "Student residence check-in",
+    domain: "navigational",
+    context: "You are learning to check students into a hall of residence. Listen to the residence assistant and repeat what she says.",
+    lines: [
+      { text: "Your room is on the second floor.", level: "A1", structure: "declarative" },
+      { text: "Keys, bin bags, and the inventory form are in the envelope.", level: "A2", structure: "list" },
+      { text: "You can report any damage through the housing portal this week.", level: "B1", structure: "modal" },
+      { text: "Sign the inventory tonight, and do not move furniture between rooms.", level: "B1+", structure: "imperative" },
+      { text: "Try emptying the fridge before you leave for the holidays.", level: "B2", structure: "nonfinite" },
+      { text: "For overnight guests, the residence requires a signature at reception.", level: "B2+", structure: "fronted" },
+      { text: "The laundry room, next to the bike store, closes at eleven.", level: "C1", structure: "embedded" },
+    ],
+  },
+  {
+    id: "clinic",
+    title: "Campus health centre",
+    domain: "navigational",
+    context: "You are learning to receive patients at a campus health centre. Listen to the receptionist and repeat what he says.",
+    lines: [
+      { text: "The clinic closes at five.", level: "A1", structure: "declarative" },
+      { text: "Your card, referral letter, and prescription list are needed at reception.", level: "A2", structure: "list" },
+      { text: "You can book a same-day appointment through the app each morning.", level: "B1", structure: "modal" },
+      { text: "Check in at the screen, and do not wait in the corridor.", level: "B1+", structure: "imperative" },
+      { text: "Consider arriving early if you are on the walk-in list.", level: "B2", structure: "nonfinite" },
+      { text: "For repeat prescriptions, the pharmacy on Oak Street holds your record.", level: "B2+", structure: "fronted" },
+      { text: "The nurse, based in the room opposite, can take blood samples.", level: "C1", structure: "embedded" },
+    ],
+  },
+  {
+    id: "volunteer",
+    title: "Volunteer briefing at an athletics meeting",
+    domain: "navigational",
+    context: "You are learning to brief volunteers at an athletics meeting. Listen to the coordinator and repeat what she says.",
+    lines: [
+      { text: "Your shift starts at seven.", level: "A1", structure: "declarative" },
+      { text: "Badges, radios, and hi-vis vests are handed out at the tent.", level: "A2", structure: "list" },
+      { text: "You can reach the response team on channel two at any time.", level: "B1", structure: "modal" },
+      { text: "Check every pass carefully, and do not let anyone through without one.", level: "B1+", structure: "imperative" },
+      { text: "Avoid discussing the results before the official announcement.", level: "B2", structure: "nonfinite" },
+      { text: "For any medical issue, the nearest first-aid point is behind the stand.", level: "B2+", structure: "fronted" },
+      { text: "The east gate, used for entry and exit, gets busy at changeover.", level: "C1", structure: "embedded" },
+    ],
+  },
+];
+
+/* ---------- context pictures: illustrated scenes, one per scenario ---------- */
+
+const SCENE_SVG = {
+  library: `<svg viewBox="0 0 400 200" xmlns="http://www.w3.org/2000/svg"><rect width="400" height="200" fill="#DCE7E4"/><rect x="0" y="0" width="400" height="14" fill="#C3D7D3"/><path d="M232 150V72a30 30 0 0 1 60 0v78z" fill="#CBE0E2" stroke="#111D1C" stroke-width="2.4"/><path d="M262 42v108M232 100h60" stroke="#111D1C" stroke-width="1.8"/><path d="M232 150h60l38 50H194z" fill="#F4EFE2" opacity=".55"/><rect x="14" y="22" width="132" height="140" fill="#C9B893" stroke="#111D1C" stroke-width="2.4"/><rect x="18" y="28" width="124" height="30" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.6"/><rect x="21" y="32" width="5" height="25" fill="#0E6E64" stroke="#111D1C" stroke-width="1.2"/><rect x="27.5" y="33" width="6" height="24" fill="#C8371F" stroke="#111D1C" stroke-width="1.2"/><rect x="35.0" y="34" width="7" height="23" fill="#E0A83A" stroke="#111D1C" stroke-width="1.2"/><rect x="43.5" y="35" width="8" height="22" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.2"/><rect x="53.0" y="32" width="9" height="25" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.2"/><rect x="63.5" y="33" width="10" height="24" fill="#579C92" stroke="#111D1C" stroke-width="1.2"/><rect x="75.0" y="34" width="5" height="23" fill="#A8946C" stroke="#111D1C" stroke-width="1.2"/><rect x="81.5" y="35" width="6" height="22" fill="#B07D10" stroke="#111D1C" stroke-width="1.2"/><rect x="89.0" y="32" width="7" height="25" fill="#0E6E64" stroke="#111D1C" stroke-width="1.2"/><rect x="97.5" y="33" width="8" height="24" fill="#C8371F" stroke="#111D1C" stroke-width="1.2"/><rect x="107.0" y="34" width="9" height="23" fill="#E0A83A" stroke="#111D1C" stroke-width="1.2"/><rect x="117.5" y="35" width="10" height="22" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.2"/><rect x="129.0" y="32" width="5" height="25" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.2"/><rect x="135.5" y="33" width="6" height="24" fill="#579C92" stroke="#111D1C" stroke-width="1.2"/><rect x="18" y="62" width="124" height="30" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.6"/><rect x="21" y="69" width="8" height="22" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.2"/><rect x="30.5" y="66" width="9" height="25" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.2"/><rect x="41.0" y="67" width="10" height="24" fill="#579C92" stroke="#111D1C" stroke-width="1.2"/><rect x="52.5" y="68" width="5" height="23" fill="#A8946C" stroke="#111D1C" stroke-width="1.2"/><rect x="59.0" y="69" width="6" height="22" fill="#B07D10" stroke="#111D1C" stroke-width="1.2"/><rect x="66.5" y="66" width="7" height="25" fill="#0E6E64" stroke="#111D1C" stroke-width="1.2"/><rect x="75.0" y="67" width="8" height="24" fill="#C8371F" stroke="#111D1C" stroke-width="1.2"/><rect x="84.5" y="68" width="9" height="23" fill="#E0A83A" stroke="#111D1C" stroke-width="1.2"/><rect x="95.0" y="69" width="10" height="22" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.2"/><rect x="106.5" y="66" width="5" height="25" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.2"/><rect x="113.0" y="67" width="6" height="24" fill="#579C92" stroke="#111D1C" stroke-width="1.2"/><rect x="120.5" y="68" width="7" height="23" fill="#A8946C" stroke="#111D1C" stroke-width="1.2"/><rect x="129.0" y="69" width="8" height="22" fill="#B07D10" stroke="#111D1C" stroke-width="1.2"/><rect x="18" y="96" width="124" height="30" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.6"/><rect x="21" y="102" width="5" height="23" fill="#A8946C" stroke="#111D1C" stroke-width="1.2"/><rect x="27.5" y="103" width="6" height="22" fill="#B07D10" stroke="#111D1C" stroke-width="1.2"/><rect x="35.0" y="100" width="7" height="25" fill="#0E6E64" stroke="#111D1C" stroke-width="1.2"/><rect x="43.5" y="101" width="8" height="24" fill="#C8371F" stroke="#111D1C" stroke-width="1.2"/><rect x="53.0" y="102" width="9" height="23" fill="#E0A83A" stroke="#111D1C" stroke-width="1.2"/><rect x="63.5" y="103" width="10" height="22" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.2"/><rect x="75.0" y="100" width="5" height="25" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.2"/><rect x="81.5" y="101" width="6" height="24" fill="#579C92" stroke="#111D1C" stroke-width="1.2"/><rect x="89.0" y="102" width="7" height="23" fill="#A8946C" stroke="#111D1C" stroke-width="1.2"/><rect x="97.5" y="103" width="8" height="22" fill="#B07D10" stroke="#111D1C" stroke-width="1.2"/><rect x="107.0" y="100" width="9" height="25" fill="#0E6E64" stroke="#111D1C" stroke-width="1.2"/><rect x="117.5" y="101" width="10" height="24" fill="#C8371F" stroke="#111D1C" stroke-width="1.2"/><rect x="129.0" y="102" width="5" height="23" fill="#E0A83A" stroke="#111D1C" stroke-width="1.2"/><rect x="135.5" y="103" width="6" height="22" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.2"/><rect x="18" y="130" width="124" height="30" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.6"/><rect x="21" y="135" width="8" height="24" fill="#C8371F" stroke="#111D1C" stroke-width="1.2"/><rect x="30.5" y="136" width="9" height="23" fill="#E0A83A" stroke="#111D1C" stroke-width="1.2"/><rect x="41.0" y="137" width="10" height="22" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.2"/><rect x="52.5" y="134" width="5" height="25" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.2"/><rect x="59.0" y="135" width="6" height="24" fill="#579C92" stroke="#111D1C" stroke-width="1.2"/><rect x="66.5" y="136" width="7" height="23" fill="#A8946C" stroke="#111D1C" stroke-width="1.2"/><rect x="75.0" y="137" width="8" height="22" fill="#B07D10" stroke="#111D1C" stroke-width="1.2"/><rect x="84.5" y="134" width="9" height="25" fill="#0E6E64" stroke="#111D1C" stroke-width="1.2"/><rect x="95.0" y="135" width="10" height="24" fill="#C8371F" stroke="#111D1C" stroke-width="1.2"/><rect x="106.5" y="136" width="5" height="23" fill="#E0A83A" stroke="#111D1C" stroke-width="1.2"/><rect x="113.0" y="137" width="6" height="22" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.2"/><rect x="120.5" y="134" width="7" height="25" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.2"/><rect x="129.0" y="135" width="8" height="24" fill="#579C92" stroke="#111D1C" stroke-width="1.2"/><rect x="332" y="96" width="60" height="66" fill="#A8946C" stroke="#111D1C" stroke-width="2.4"/><rect x="326" y="90" width="72" height="10" fill="#C9B893" stroke="#111D1C" stroke-width="2.2"/><g transform="translate(362,60) scale(0.86)"><path d="M-15 40V20q0-8 8-8h14q8 0 8 8v20z" fill="#0E6E64" stroke="#111D1C" stroke-width="1.8"/><rect x="-4" y="5" width="8" height="9" fill="#96684A" stroke="#111D1C" stroke-width="1.6"/><circle cx="0" cy="-1" r="10.5" fill="#96684A" stroke="#111D1C" stroke-width="1.8"/><path d="M-10.5 -3A10.5 10.5 0 0 1 10.5 -3L10.5 -7A10.5 10.5 0 0 0 -10.5 -7Z" fill="#2C2320"/></g><rect x="340" y="104" width="20" height="15" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.6"/><rect x="0" y="162" width="400" height="38" fill="#D8CCB2"/><line x1="0" y1="162" x2="400" y2="162" stroke="#111D1C" stroke-width="2.4"/><ellipse cx="205" cy="188" rx="95" ry="12" fill="#579C92" opacity=".35"/><rect x="150" y="140" width="126" height="9" fill="#C9B893" stroke="#111D1C" stroke-width="2.2"/><rect x="158" y="149" width="7" height="34" fill="#A8946C" stroke="#111D1C" stroke-width="1.8"/><rect x="262" y="149" width="7" height="34" fill="#A8946C" stroke="#111D1C" stroke-width="1.8"/><ellipse cx="252" cy="139" rx="13" ry="3.6" fill="#A8946C" stroke="#111D1C" stroke-width="1.8"/><path d="M252 137v-18l-14-11" fill="none" stroke="#111D1C" stroke-width="2.6" stroke-linejoin="round"/><path d="M244 100l16 6-7 13-14-8z" fill="#E0A83A" stroke="#111D1C" stroke-width="2"/><path d="M239 119l14 8-9 13-16-8z" fill="#F4EFE2" opacity=".55"/><path d="M172 141l14-9 14 9-14 5z" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.8"/><g transform="translate(200,96) scale(0.9)"><path d="M-15 40V20q0-8 8-8h14q8 0 8 8v20z" fill="#C8371F" stroke="#111D1C" stroke-width="1.8"/><rect x="-4" y="5" width="8" height="9" fill="#D9AE8B" stroke="#111D1C" stroke-width="1.6"/><circle cx="0" cy="-1" r="10.5" fill="#D9AE8B" stroke="#111D1C" stroke-width="1.8"/><path d="M-10.5 -3A10.5 10.5 0 0 1 10.5 -3L10.5 -7A10.5 10.5 0 0 0 -10.5 -7Z" fill="#5A3A22"/></g><line x1="60" y1="0" x2="60" y2="26" stroke="#111D1C" stroke-width="1.8"/><path d="M46 26h28l-6 12H52z" fill="#E0A83A" stroke="#111D1C" stroke-width="1.8"/><line x1="316" y1="0" x2="316" y2="34" stroke="#111D1C" stroke-width="1.8"/><path d="M302 34h28l-6 12h-16z" fill="#E0A83A" stroke="#111D1C" stroke-width="1.8"/></svg>`,
+  lab: `<svg viewBox="0 0 400 200" xmlns="http://www.w3.org/2000/svg"><rect width="400" height="200" fill="#DCE7E4"/><line x1="40" y1="0" x2="40" y2="140" stroke="#C3D7D3" stroke-width="2"/><line x1="80" y1="0" x2="80" y2="140" stroke="#C3D7D3" stroke-width="2"/><line x1="120" y1="0" x2="120" y2="140" stroke="#C3D7D3" stroke-width="2"/><line x1="160" y1="0" x2="160" y2="140" stroke="#C3D7D3" stroke-width="2"/><line x1="200" y1="0" x2="200" y2="140" stroke="#C3D7D3" stroke-width="2"/><line x1="240" y1="0" x2="240" y2="140" stroke="#C3D7D3" stroke-width="2"/><line x1="280" y1="0" x2="280" y2="140" stroke="#C3D7D3" stroke-width="2"/><line x1="320" y1="0" x2="320" y2="140" stroke="#C3D7D3" stroke-width="2"/><line x1="360" y1="0" x2="360" y2="140" stroke="#C3D7D3" stroke-width="2"/><line x1="0" y1="35" x2="400" y2="35" stroke="#C3D7D3" stroke-width="2"/><line x1="0" y1="70" x2="400" y2="70" stroke="#C3D7D3" stroke-width="2"/><line x1="0" y1="105" x2="400" y2="105" stroke="#C3D7D3" stroke-width="2"/><rect x="256" y="14" width="130" height="114" fill="#F5F8F7" stroke="#111D1C" stroke-width="2.4"/><rect x="256" y="14" width="130" height="15" fill="#0E6E64" stroke="#111D1C" stroke-width="2.2"/><text x="321" y="26" text-anchor="middle" font-family="monospace" font-size="9" fill="#F4EFE2">FUME CUPBOARD</text><rect x="264" y="37" width="114" height="58" fill="#CBE0E2" stroke="#111D1C" stroke-width="2"/><line x1="321" y1="37" x2="321" y2="128" stroke="#111D1C" stroke-width="1.8"/><circle cx="315" cy="112" r="3.4" fill="#111D1C"/><circle cx="327" cy="112" r="3.4" fill="#111D1C"/><rect x="16" y="26" width="126" height="10" fill="#A8946C" stroke="#111D1C" stroke-width="2.2"/><rect x="22" y="4" width="16" height="22" rx="2" fill="#579C92" stroke="#111D1C" stroke-width="1.6"/><rect x="25" y="0" width="10" height="5" fill="#111D1C"/><rect x="45" y="4" width="16" height="22" rx="2" fill="#E0A83A" stroke="#111D1C" stroke-width="1.6"/><rect x="48" y="0" width="10" height="5" fill="#111D1C"/><rect x="68" y="4" width="16" height="22" rx="2" fill="#C8371F" stroke="#111D1C" stroke-width="1.6"/><rect x="71" y="0" width="10" height="5" fill="#111D1C"/><rect x="91" y="4" width="16" height="22" rx="2" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.6"/><rect x="94" y="0" width="10" height="5" fill="#111D1C"/><rect x="114" y="4" width="16" height="22" rx="2" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.6"/><rect x="117" y="0" width="10" height="5" fill="#111D1C"/><path d="M172 22h46v23l-6 6v19h-34V51l-6-6z" fill="#F4EFE2" stroke="#111D1C" stroke-width="2.2"/><path d="M179 44h32l-4 4h-24z" fill="#C8371F"/><text x="195" y="39" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#111D1C">!</text><g transform="translate(92,70) scale(0.94)"><circle cx="0" cy="-13" r="5.5" fill="#2C2320" stroke="#111D1C" stroke-width="1.6"/><rect x="-4" y="6" width="8" height="9" fill="#F0CDA8" stroke="#111D1C" stroke-width="1.6"/><path d="M-13 44V18q0-7 7-7h12q7 0 7 7v26z" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.8"/><rect x="-19" y="16" width="6.5" height="26" rx="3" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.6"/><rect x="12.5" y="16" width="6.5" height="26" rx="3" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.6"/><rect x="-12.5" y="43" width="11" height="27" fill="#5C6B72" stroke="#111D1C" stroke-width="1.7"/><rect x="1.5" y="43" width="11" height="27" fill="#5C6B72" stroke="#111D1C" stroke-width="1.7"/><circle cx="0" cy="0" r="10.5" fill="#F0CDA8" stroke="#111D1C" stroke-width="1.8"/><path d="M-10 -2A10 10 0 0 1 10 -2L10 -6A10 10 0 0 0 -10 -6Z" fill="#2C2320"/></g><path d="M78 68h28a3 3 0 0 1 3 3v5a4 4 0 0 1-4 4h-8l-3-3h-4l-3 3h-8a4 4 0 0 1-4-4v-5a3 3 0 0 1 3-3z" fill="#CBE0E2" stroke="#111D1C" stroke-width="1.8"/><rect x="0" y="140" width="400" height="14" fill="#A8946C" stroke="#111D1C" stroke-width="2.4"/><rect x="0" y="154" width="400" height="46" fill="#D8CCB2"/><path d="M52 94v18l-18 28h44l-18-28V94z" fill="#CBE0E2" stroke="#111D1C" stroke-width="2.2"/><path d="M44 124h24l10 16H34z" fill="#579C92"/><rect x="48" y="90" width="20" height="5" rx="1" fill="#111D1C"/><path d="M52 112h12" stroke="#111D1C" stroke-width="1.4" opacity=".5"/><rect x="146" y="112" width="24" height="28" rx="2" fill="#CBE0E2" stroke="#111D1C" stroke-width="2.2"/><rect x="146" y="126" width="24" height="14" fill="#E0A83A"/><path d="M143 112h30" stroke="#111D1C" stroke-width="2.4"/><rect x="196" y="128" width="30" height="12" fill="#111D1C" stroke="#111D1C" stroke-width="2"/><rect x="207" y="112" width="8" height="16" fill="#C3D7D3" stroke="#111D1C" stroke-width="2"/><path d="M211 112c-7-8-3-16 0-20 3 4 7 12 0 20z" fill="#E0A83A" stroke="#111D1C" stroke-width="1.8"/><rect x="240" y="126" width="34" height="14" fill="#C9B893" stroke="#111D1C" stroke-width="2"/><rect x="244" y="110" width="6" height="18" rx="3" fill="#CBE0E2" stroke="#111D1C" stroke-width="1.6"/><rect x="254" y="110" width="6" height="18" rx="3" fill="#CBE0E2" stroke="#111D1C" stroke-width="1.6"/><rect x="264" y="110" width="6" height="18" rx="3" fill="#CBE0E2" stroke="#111D1C" stroke-width="1.6"/><line x1="0" y1="154" x2="400" y2="154" stroke="#111D1C" stroke-width="2.4"/></svg>`,
+  airport: `<svg viewBox="0 0 400 200" xmlns="http://www.w3.org/2000/svg"><rect width="400" height="200" fill="#F5F8F7"/><rect x="204" y="0" width="196" height="150" fill="#CBE0E2" stroke="#111D1C" stroke-width="2.4"/><line x1="270" y1="0" x2="270" y2="150" stroke="#111D1C" stroke-width="2"/><line x1="336" y1="0" x2="336" y2="150" stroke="#111D1C" stroke-width="2"/><rect x="204" y="112" width="196" height="38" fill="#C3D7D3"/><path d="M222 100l56-10 22-16 7 4-10 14 44-8 8 7-56 22-12-5-14 9-8-4 7-9z" fill="#F5F8F7" stroke="#111D1C" stroke-width="2"/><line x1="204" y1="132" x2="400" y2="132" stroke="#F5F8F7" stroke-width="3" stroke-dasharray="16 12"/><rect x="10" y="10" width="176" height="44" rx="3" fill="#111D1C"/><text x="20" y="27" font-family="monospace" font-size="11" fill="#E0A83A">TOKYO  09:40  GATE 12</text><text x="20" y="43" font-family="monospace" font-size="11" fill="#579C92">SEOUL  10:05  GATE 07</text><rect x="14" y="118" width="168" height="44" rx="3" fill="#0E6E64" stroke="#111D1C" stroke-width="2.4"/><rect x="6" y="110" width="184" height="10" fill="#F4EFE2" stroke="#111D1C" stroke-width="2.2"/><g transform="translate(58,80) scale(0.88)"><path d="M-15 40V20q0-8 8-8h14q8 0 8 8v20z" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.8"/><rect x="-4" y="5" width="8" height="9" fill="#D9AE8B" stroke="#111D1C" stroke-width="1.6"/><circle cx="0" cy="-1" r="10.5" fill="#D9AE8B" stroke="#111D1C" stroke-width="1.8"/><path d="M-10.5 -3A10.5 10.5 0 0 1 10.5 -3L10.5 -7A10.5 10.5 0 0 0 -10.5 -7Z" fill="#5A3A22"/></g><rect x="122" y="90" width="32" height="22" fill="#111D1C" stroke="#111D1C" stroke-width="2"/><rect x="126" y="94" width="24" height="14" fill="#579C92"/><g transform="translate(252,86) scale(0.94)"><rect x="-4" y="6" width="8" height="9" fill="#96684A" stroke="#111D1C" stroke-width="1.6"/><path d="M-13 44V18q0-7 7-7h12q7 0 7 7v26z" fill="#C8371F" stroke="#111D1C" stroke-width="1.8"/><rect x="-19" y="16" width="6.5" height="26" rx="3" fill="#C8371F" stroke="#111D1C" stroke-width="1.6"/><rect x="12.5" y="16" width="6.5" height="26" rx="3" fill="#C8371F" stroke="#111D1C" stroke-width="1.6"/><rect x="-12.5" y="43" width="11" height="27" fill="#2F3E46" stroke="#111D1C" stroke-width="1.7"/><rect x="1.5" y="43" width="11" height="27" fill="#2F3E46" stroke="#111D1C" stroke-width="1.7"/><circle cx="0" cy="0" r="10.5" fill="#96684A" stroke="#111D1C" stroke-width="1.8"/><path d="M-10 -1a10 10 0 0 1 20 0 l0 -3a10 10 0 0 0 -20 0z M-10 -2 L-10 -6 A10 10 0 0 1 10 -6 L10 -2 Z" fill="#2C2320"/></g><rect x="288" y="120" width="30" height="40" rx="4" fill="#5B4B8A" stroke="#111D1C" stroke-width="2.2"/><line x1="288" y1="134" x2="318" y2="134" stroke="#111D1C" stroke-width="1.8"/><path d="M298 120v-12h10v12" fill="none" stroke="#111D1C" stroke-width="2.2"/><circle cx="294" cy="164" r="4" fill="#111D1C"/><circle cx="312" cy="164" r="4" fill="#111D1C"/><rect x="0" y="162" width="400" height="38" fill="#D8CCB2"/><line x1="0" y1="162" x2="400" y2="162" stroke="#111D1C" stroke-width="2.4"/><line x1="206" y1="176" x2="400" y2="176" stroke="#E0A83A" stroke-width="5"/></svg>`,
+  clinic: `<svg viewBox="0 0 400 200" xmlns="http://www.w3.org/2000/svg"><rect width="400" height="200" fill="#DCE7E4"/><rect x="0" y="0" width="400" height="12" fill="#C3D7D3"/><rect x="236" y="20" width="46" height="46" rx="6" fill="#F5F8F7" stroke="#111D1C" stroke-width="2.4"/><rect x="252" y="28" width="14" height="30" fill="#C8371F"/><rect x="244" y="36" width="30" height="14" fill="#C8371F"/><rect x="20" y="22" width="86" height="60" fill="#F5F8F7" stroke="#111D1C" stroke-width="2.4"/><line x1="28" y1="34" x2="98" y2="34" stroke="#C3D7D3" stroke-width="3.5"/><line x1="28" y1="45" x2="76" y2="45" stroke="#C3D7D3" stroke-width="3.5"/><line x1="28" y1="56" x2="98" y2="56" stroke="#C3D7D3" stroke-width="3.5"/><line x1="28" y1="67" x2="76" y2="67" stroke="#C3D7D3" stroke-width="3.5"/><rect x="300" y="52" width="88" height="110" fill="#C9B893" stroke="#111D1C" stroke-width="2.4"/><rect x="308" y="70" width="72" height="60" fill="#CBE0E2" stroke="#111D1C" stroke-width="2"/><circle cx="312" cy="118" r="4" fill="#111D1C"/><rect x="128" y="104" width="128" height="14" fill="#F4EFE2" stroke="#111D1C" stroke-width="2.4"/><rect x="136" y="118" width="112" height="44" fill="#A8946C" stroke="#111D1C" stroke-width="2.4"/><g transform="translate(192,74) scale(0.92)"><path d="M-15 40V20q0-8 8-8h14q8 0 8 8v20z" fill="#579C92" stroke="#111D1C" stroke-width="1.8"/><rect x="-4" y="5" width="8" height="9" fill="#F0CDA8" stroke="#111D1C" stroke-width="1.6"/><circle cx="0" cy="-1" r="10.5" fill="#F0CDA8" stroke="#111D1C" stroke-width="1.8"/><path d="M-10.5 -3A10.5 10.5 0 0 1 10.5 -3L10.5 -7A10.5 10.5 0 0 0 -10.5 -7Z" fill="#5A3A22"/></g><rect x="206" y="92" width="26" height="14" rx="2" fill="#111D1C"/><rect x="0" y="162" width="400" height="38" fill="#D8CCB2"/><line x1="0" y1="162" x2="400" y2="162" stroke="#111D1C" stroke-width="2.4"/><path d="M28 162v-24q0-8 8-8h44q8 0 8 8v24" fill="#0E6E64" stroke="#111D1C" stroke-width="2.2"/><rect x="24" y="126" width="12" height="36" fill="#A8946C" stroke="#111D1C" stroke-width="2"/><rect x="80" y="126" width="12" height="36" fill="#A8946C" stroke="#111D1C" stroke-width="2"/><g transform="translate(58,98) scale(0.86)"><path d="M-15 40V20q0-8 8-8h14q8 0 8 8v20z" fill="#E0A83A" stroke="#111D1C" stroke-width="1.8"/><rect x="-4" y="5" width="8" height="9" fill="#96684A" stroke="#111D1C" stroke-width="1.6"/><circle cx="0" cy="-1" r="10.5" fill="#96684A" stroke="#111D1C" stroke-width="1.8"/><path d="M-10.5 -3A10.5 10.5 0 0 1 10.5 -3L10.5 -7A10.5 10.5 0 0 0 -10.5 -7Z" fill="#2C2320"/></g><path d="M268 162c-6-26 4-44 14-44s20 18 14 44z" fill="#579C92" stroke="#111D1C" stroke-width="2"/><path d="M282 118c-14-10-22-24-14-32 10-4 18 12 14 32z" fill="#0E6E64" stroke="#111D1C" stroke-width="2"/><path d="M282 118c14-10 22-24 14-32-10-4-18 12-14 32z" fill="#0E6E64" stroke="#111D1C" stroke-width="2"/></svg>`,
+  museum: `<svg viewBox="0 0 400 200" xmlns="http://www.w3.org/2000/svg"><rect width="400" height="200" fill="#DCE7E4"/><path d="M70 168V78a130 66 0 0 1 260 0v90z" fill="#C3D7D3" stroke="#111D1C" stroke-width="2.4"/><path d="M40 10h320" stroke="#111D1C" stroke-width="2.4"/><g><line x1="80" y1="10" x2="80" y2="24" stroke="#111D1C" stroke-width="2"/><path d="M70 24h20l-6 12h-8z" fill="#E0A83A" stroke="#111D1C" stroke-width="1.8"/><path d="M74 36l-16 46h32z" fill="#F4EFE2" opacity=".45"/></g><g><line x1="160" y1="10" x2="160" y2="24" stroke="#111D1C" stroke-width="2"/><path d="M150 24h20l-6 12h-8z" fill="#E0A83A" stroke="#111D1C" stroke-width="1.8"/><path d="M154 36l-16 46h32z" fill="#F4EFE2" opacity=".45"/></g><g><line x1="240" y1="10" x2="240" y2="24" stroke="#111D1C" stroke-width="2"/><path d="M230 24h20l-6 12h-8z" fill="#E0A83A" stroke="#111D1C" stroke-width="1.8"/><path d="M234 36l-16 46h32z" fill="#F4EFE2" opacity=".45"/></g><g><line x1="320" y1="10" x2="320" y2="24" stroke="#111D1C" stroke-width="2"/><path d="M310 24h20l-6 12h-8z" fill="#E0A83A" stroke="#111D1C" stroke-width="1.8"/><path d="M314 36l-16 46h32z" fill="#F4EFE2" opacity=".45"/></g><rect x="96" y="168" width="196" height="9" rx="2" fill="#A8946C" stroke="#111D1C" stroke-width="2.4"/><path d="M168 106q40-12 84 6" fill="none" stroke="#111D1C" stroke-width="8" stroke-linecap="round"/><path d="M168 106q40-12 84 6" fill="none" stroke="#F4EFE2" stroke-width="4" stroke-linecap="round"/><path d="M178 103 c -9 14 -6 24 4 30" fill="none" stroke="#111D1C" stroke-width="4.6" stroke-linecap="round"/><path d="M189 101 c -9 19 -6 31 4 38" fill="none" stroke="#111D1C" stroke-width="4.6" stroke-linecap="round"/><path d="M200 99 c -9 23 -6 37 4 44" fill="none" stroke="#111D1C" stroke-width="4.6" stroke-linecap="round"/><path d="M211 98 c -9 25 -6 39 4 47" fill="none" stroke="#111D1C" stroke-width="4.6" stroke-linecap="round"/><path d="M222 98 c -9 25 -6 39 4 47" fill="none" stroke="#111D1C" stroke-width="4.6" stroke-linecap="round"/><path d="M233 99 c -9 23 -6 37 4 44" fill="none" stroke="#111D1C" stroke-width="4.6" stroke-linecap="round"/><path d="M244 101 c -9 19 -6 31 4 38" fill="none" stroke="#111D1C" stroke-width="4.6" stroke-linecap="round"/><path d="M255 103 c -9 14 -6 24 4 30" fill="none" stroke="#111D1C" stroke-width="4.6" stroke-linecap="round"/><path d="M178 103 c -9 14 -6 24 4 30" fill="none" stroke="#F4EFE2" stroke-width="2.1" stroke-linecap="round"/><path d="M189 101 c -9 19 -6 31 4 38" fill="none" stroke="#F4EFE2" stroke-width="2.1" stroke-linecap="round"/><path d="M200 99 c -9 23 -6 37 4 44" fill="none" stroke="#F4EFE2" stroke-width="2.1" stroke-linecap="round"/><path d="M211 98 c -9 25 -6 39 4 47" fill="none" stroke="#F4EFE2" stroke-width="2.1" stroke-linecap="round"/><path d="M222 98 c -9 25 -6 39 4 47" fill="none" stroke="#F4EFE2" stroke-width="2.1" stroke-linecap="round"/><path d="M233 99 c -9 23 -6 37 4 44" fill="none" stroke="#F4EFE2" stroke-width="2.1" stroke-linecap="round"/><path d="M244 101 c -9 19 -6 31 4 38" fill="none" stroke="#F4EFE2" stroke-width="2.1" stroke-linecap="round"/><path d="M255 103 c -9 14 -6 24 4 30" fill="none" stroke="#F4EFE2" stroke-width="2.1" stroke-linecap="round"/><ellipse cx="175" cy="108" rx="9" ry="8" fill="#F4EFE2" stroke="#111D1C" stroke-width="2.4"/><ellipse cx="248" cy="115" rx="10" ry="9" fill="#F4EFE2" stroke="#111D1C" stroke-width="2.4"/><path d="M170 110C150 100 140 78 132 60" fill="none" stroke="#111D1C" stroke-width="9" stroke-linecap="round"/><path d="M170 110C150 100 140 78 132 60" fill="none" stroke="#F4EFE2" stroke-width="5" stroke-linecap="round"/><circle cx="168" cy="108" r="3.6" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.6"/><circle cx="161" cy="98" r="3.6" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.6"/><circle cx="154" cy="88" r="3.6" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.6"/><circle cx="147" cy="78" r="3.6" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.6"/><circle cx="140" cy="68" r="3.6" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.6"/><path d="M138 60c-8-6-18-6-22 1-3 6 2 11 9 11l14-3z" fill="#F4EFE2" stroke="#111D1C" stroke-width="2.4"/><circle cx="124" cy="63" r="2.4" fill="#111D1C"/><path d="M118 70l5 4 5-3 5 4" fill="none" stroke="#111D1C" stroke-width="1.6"/><path d="M248 118c22 2 44 12 60 26" fill="none" stroke="#111D1C" stroke-width="8" stroke-linecap="round"/><path d="M248 118c22 2 44 12 60 26" fill="none" stroke="#F4EFE2" stroke-width="4.5" stroke-linecap="round"/><circle cx="254" cy="119.0" r="3.2" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.5"/><circle cx="265" cy="119.9" r="3.2" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.5"/><circle cx="276" cy="122.6" r="3.2" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.5"/><circle cx="287" cy="127.1" r="3.2" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.5"/><circle cx="298" cy="133.4" r="3.2" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.5"/><circle cx="309" cy="141.5" r="3.2" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.5"/><g><path d="M176 115l-6 22l-2 22" fill="none" stroke="#111D1C" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M176 115l-6 22l-2 22" fill="none" stroke="#F4EFE2" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="170" cy="137" r="3.8" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.8"/></g><g><path d="M188 113l7 22l3 22" fill="none" stroke="#111D1C" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M188 113l7 22l3 22" fill="none" stroke="#F4EFE2" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="195" cy="135" r="3.8" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.8"/></g><g><path d="M240 120l-5 22l-3 22" fill="none" stroke="#111D1C" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M240 120l-5 22l-3 22" fill="none" stroke="#F4EFE2" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="235" cy="142" r="3.8" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.8"/></g><g><path d="M250 119l8 22l2 22" fill="none" stroke="#111D1C" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path d="M250 119l8 22l2 22" fill="none" stroke="#F4EFE2" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="258" cy="141" r="3.8" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.8"/></g><rect x="308" y="92" width="70" height="74" fill="#CBE0E2" opacity=".4"/><rect x="308" y="92" width="70" height="74" fill="none" stroke="#111D1C" stroke-width="2.4"/><path d="M326 154l17-32 17 32z" fill="#579C92" stroke="#111D1C" stroke-width="2"/><rect x="316" y="166" width="54" height="6" fill="#A8946C" stroke="#111D1C" stroke-width="1.8"/><rect x="0" y="176" width="400" height="24" fill="#D8CCB2"/><line x1="0" y1="176" x2="400" y2="176" stroke="#111D1C" stroke-width="2.4"/><g transform="translate(40,116) scale(0.78)"><rect x="-4" y="6" width="8" height="9" fill="#D9AE8B" stroke="#111D1C" stroke-width="1.6"/><path d="M-13 44V18q0-7 7-7h12q7 0 7 7v26z" fill="#C8371F" stroke="#111D1C" stroke-width="1.8"/><rect x="-19" y="16" width="6.5" height="26" rx="3" fill="#C8371F" stroke="#111D1C" stroke-width="1.6"/><rect x="12.5" y="16" width="6.5" height="26" rx="3" fill="#C8371F" stroke="#111D1C" stroke-width="1.6"/><rect x="-12.5" y="43" width="11" height="27" fill="#3A4A55" stroke="#111D1C" stroke-width="1.7"/><rect x="1.5" y="43" width="11" height="27" fill="#3A4A55" stroke="#111D1C" stroke-width="1.7"/><circle cx="0" cy="0" r="10.5" fill="#D9AE8B" stroke="#111D1C" stroke-width="1.8"/><path d="M-10.5 -2A10.5 10.5 0 0 1 10.5 -2L10.5 20L6 20L6 -1L-6 -1L-6 20L-10.5 20Z" fill="#5A3A22"/></g><g transform="translate(292,120) scale(0.74) scale(-1,1)"><rect x="-4" y="6" width="8" height="9" fill="#F0CDA8" stroke="#111D1C" stroke-width="1.6"/><path d="M-13 44V18q0-7 7-7h12q7 0 7 7v26z" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.8"/><rect x="-19" y="16" width="6.5" height="26" rx="3" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.6"/><rect x="12.5" y="16" width="6.5" height="26" rx="3" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.6"/><rect x="-12.5" y="43" width="11" height="27" fill="#2F3E46" stroke="#111D1C" stroke-width="1.7"/><rect x="1.5" y="43" width="11" height="27" fill="#2F3E46" stroke="#111D1C" stroke-width="1.7"/><circle cx="0" cy="0" r="10.5" fill="#F0CDA8" stroke="#111D1C" stroke-width="1.8"/><path d="M-10 -1a10 10 0 0 1 20 0 l0 -3a10 10 0 0 0 -20 0z M-10 -2 L-10 -6 A10 10 0 0 1 10 -6 L10 -2 Z" fill="#2C2320"/></g></svg>`,
+  station: `<svg viewBox="0 0 400 200" xmlns="http://www.w3.org/2000/svg"><rect width="400" height="200" fill="#DCE7E4"/><path d="M0 20h400v10H0z" fill="#A8946C" stroke="#111D1C" stroke-width="2.2"/><path d="M16 30l9 16h-18z" fill="#C3D7D3" stroke="#111D1C" stroke-width="1.6"/><path d="M82 30l9 16h-18z" fill="#C3D7D3" stroke="#111D1C" stroke-width="1.6"/><path d="M148 30l9 16h-18z" fill="#C3D7D3" stroke="#111D1C" stroke-width="1.6"/><path d="M214 30l9 16h-18z" fill="#C3D7D3" stroke="#111D1C" stroke-width="1.6"/><path d="M280 30l9 16h-18z" fill="#C3D7D3" stroke="#111D1C" stroke-width="1.6"/><path d="M346 30l9 16h-18z" fill="#C3D7D3" stroke="#111D1C" stroke-width="1.6"/><path d="M412 30l9 16h-18z" fill="#C3D7D3" stroke="#111D1C" stroke-width="1.6"/><path d="M226 158V78c0-16 10-26 26-30l18-4h132v114z" fill="#579C92" stroke="#111D1C" stroke-width="2.6"/><path d="M226 96h174" stroke="#111D1C" stroke-width="2"/><path d="M232 82c2-10 10-16 22-19l16-3h130v14z" fill="#CBE0E2" stroke="#111D1C" stroke-width="2.2"/><rect x="226" y="104" width="174" height="12" fill="#E0A83A"/><rect x="286" y="122" width="40" height="36" fill="#F4EFE2" stroke="#111D1C" stroke-width="2.2"/><line x1="306" y1="122" x2="306" y2="158" stroke="#111D1C" stroke-width="2"/><rect x="340" y="124" width="46" height="26" rx="3" fill="#CBE0E2" stroke="#111D1C" stroke-width="2.2"/><rect x="240" y="124" width="34" height="26" rx="3" fill="#CBE0E2" stroke="#111D1C" stroke-width="2.2"/><circle cx="238" cy="90" r="5" fill="#E0A83A" stroke="#111D1C" stroke-width="1.8"/><rect x="226" y="158" width="174" height="8" fill="#111D1C"/><circle cx="262" cy="170" r="9" fill="#C3D7D3" stroke="#111D1C" stroke-width="2.2"/><circle cx="330" cy="170" r="9" fill="#C3D7D3" stroke="#111D1C" stroke-width="2.2"/><rect x="18" y="40" width="120" height="36" rx="3" fill="#111D1C"/><text x="27" y="55" font-family="monospace" font-size="11" fill="#E0A83A">PLATFORM 4</text><text x="27" y="69" font-family="monospace" font-size="11" fill="#579C92">18:22 AIRPORT</text><circle cx="180" cy="46" r="18" fill="#F5F8F7" stroke="#111D1C" stroke-width="2.4"/><line x1="180" y1="46" x2="180" y2="36" stroke="#111D1C" stroke-width="2.4"/><line x1="180" y1="46" x2="188" y2="51" stroke="#111D1C" stroke-width="2.2"/><line x1="180" y1="28" x2="180" y2="20" stroke="#111D1C" stroke-width="2.4"/><rect x="0" y="164" width="400" height="36" fill="#D8CCB2"/><line x1="0" y1="164" x2="226" y2="164" stroke="#111D1C" stroke-width="2.4"/><rect x="0" y="178" width="222" height="7" fill="#E0A83A"/><circle cx="9" cy="191" r="2.5" fill="#B07D10"/><circle cx="24" cy="191" r="2.5" fill="#B07D10"/><circle cx="39" cy="191" r="2.5" fill="#B07D10"/><circle cx="54" cy="191" r="2.5" fill="#B07D10"/><circle cx="69" cy="191" r="2.5" fill="#B07D10"/><circle cx="84" cy="191" r="2.5" fill="#B07D10"/><circle cx="99" cy="191" r="2.5" fill="#B07D10"/><circle cx="114" cy="191" r="2.5" fill="#B07D10"/><circle cx="129" cy="191" r="2.5" fill="#B07D10"/><circle cx="144" cy="191" r="2.5" fill="#B07D10"/><circle cx="159" cy="191" r="2.5" fill="#B07D10"/><circle cx="174" cy="191" r="2.5" fill="#B07D10"/><circle cx="189" cy="191" r="2.5" fill="#B07D10"/><circle cx="204" cy="191" r="2.5" fill="#B07D10"/><circle cx="219" cy="191" r="2.5" fill="#B07D10"/><g transform="translate(58,94) scale(0.9)"><rect x="-4" y="6" width="8" height="9" fill="#96684A" stroke="#111D1C" stroke-width="1.6"/><path d="M-13 44V18q0-7 7-7h12q7 0 7 7v26z" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.8"/><rect x="-19" y="16" width="6.5" height="26" rx="3" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.6"/><rect x="12.5" y="16" width="6.5" height="26" rx="3" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.6"/><rect x="-12.5" y="43" width="11" height="27" fill="#2F3E46" stroke="#111D1C" stroke-width="1.7"/><rect x="1.5" y="43" width="11" height="27" fill="#2F3E46" stroke="#111D1C" stroke-width="1.7"/><circle cx="0" cy="0" r="10.5" fill="#96684A" stroke="#111D1C" stroke-width="1.8"/><path d="M-10 -1a10 10 0 0 1 20 0 l0 -3a10 10 0 0 0 -20 0z M-10 -2 L-10 -6 A10 10 0 0 1 10 -6 L10 -2 Z" fill="#2C2320"/></g><rect x="82" y="124" width="26" height="34" rx="4" fill="#C8371F" stroke="#111D1C" stroke-width="2.2"/><line x1="82" y1="138" x2="108" y2="138" stroke="#111D1C" stroke-width="1.8"/><path d="M90 124v-10h10v10" fill="none" stroke="#111D1C" stroke-width="2.2"/><g transform="translate(160,98) scale(0.86)"><rect x="-4" y="6" width="8" height="9" fill="#F0CDA8" stroke="#111D1C" stroke-width="1.6"/><path d="M-13 44V18q0-7 7-7h12q7 0 7 7v26z" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.8"/><rect x="-19" y="16" width="6.5" height="26" rx="3" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.6"/><rect x="12.5" y="16" width="6.5" height="26" rx="3" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.6"/><rect x="-12.5" y="43" width="11" height="27" fill="#3A4A55" stroke="#111D1C" stroke-width="1.7"/><rect x="1.5" y="43" width="11" height="27" fill="#3A4A55" stroke="#111D1C" stroke-width="1.7"/><circle cx="0" cy="0" r="10.5" fill="#F0CDA8" stroke="#111D1C" stroke-width="1.8"/><path d="M-10.5 -2A10.5 10.5 0 0 1 10.5 -2L10.5 20L6 20L6 -1L-6 -1L-6 20L-10.5 20Z" fill="#5A3A22"/></g></svg>`,
+  housing: `<svg viewBox="0 0 400 200" xmlns="http://www.w3.org/2000/svg"><rect width="400" height="200" fill="#DCE7E4"/><rect x="0" y="0" width="400" height="10" fill="#C3D7D3"/><rect x="140" y="26" width="88" height="70" fill="#CBE0E2" stroke="#111D1C" stroke-width="2.6"/><path d="M140 61h88M184 26v70" stroke="#111D1C" stroke-width="2"/><path d="M148 96l0-22 16-14 14 14 12-10 30 22z" fill="#579C92" opacity=".6"/><rect x="128" y="20" width="12" height="82" fill="#F4EFE2" stroke="#111D1C" stroke-width="2"/><rect x="228" y="20" width="12" height="82" fill="#F4EFE2" stroke="#111D1C" stroke-width="2"/><rect x="16" y="60" width="86" height="102" fill="#C9B893" stroke="#111D1C" stroke-width="2.6"/><line x1="59" y1="60" x2="59" y2="162" stroke="#111D1C" stroke-width="2.2"/><circle cx="53" cy="112" r="3.4" fill="#111D1C"/><circle cx="65" cy="112" r="3.4" fill="#111D1C"/><rect x="270" y="112" width="118" height="10" fill="#A8946C" stroke="#111D1C" stroke-width="2.4"/><rect x="276" y="122" width="8" height="40" fill="#A8946C" stroke="#111D1C" stroke-width="2"/><rect x="374" y="122" width="8" height="40" fill="#A8946C" stroke="#111D1C" stroke-width="2"/><rect x="300" y="86" width="42" height="26" rx="2" fill="#111D1C" stroke="#111D1C" stroke-width="2"/><rect x="304" y="90" width="34" height="18" fill="#CBE0E2"/><ellipse cx="360" cy="111" rx="12" ry="3.4" fill="#A8946C" stroke="#111D1C" stroke-width="1.8"/><path d="M360 109V88l12-9" fill="none" stroke="#111D1C" stroke-width="2.6" stroke-linejoin="round"/><path d="M378 72l-14 7 7 12 13-9z" fill="#E0A83A" stroke="#111D1C" stroke-width="2"/><rect x="0" y="162" width="400" height="38" fill="#D8CCB2"/><line x1="0" y1="162" x2="400" y2="162" stroke="#111D1C" stroke-width="2.4"/><rect x="112" y="130" width="122" height="32" rx="4" fill="#F4EFE2" stroke="#111D1C" stroke-width="2.4"/><rect x="112" y="118" width="34" height="18" rx="4" fill="#F5F8F7" stroke="#111D1C" stroke-width="2.2"/><rect x="112" y="140" width="122" height="8" fill="#C8371F"/><g transform="translate(268,74) scale(0.9) scale(-1,1)"><circle cx="0" cy="-13" r="5.5" fill="#5A3A22" stroke="#111D1C" stroke-width="1.6"/><rect x="-4" y="6" width="8" height="9" fill="#D9AE8B" stroke="#111D1C" stroke-width="1.6"/><path d="M-13 44V18q0-7 7-7h12q7 0 7 7v26z" fill="#0E6E64" stroke="#111D1C" stroke-width="1.8"/><rect x="-19" y="16" width="6.5" height="26" rx="3" fill="#0E6E64" stroke="#111D1C" stroke-width="1.6"/><rect x="12.5" y="16" width="6.5" height="26" rx="3" fill="#0E6E64" stroke="#111D1C" stroke-width="1.6"/><rect x="-12.5" y="43" width="11" height="27" fill="#3A4A55" stroke="#111D1C" stroke-width="1.7"/><rect x="1.5" y="43" width="11" height="27" fill="#3A4A55" stroke="#111D1C" stroke-width="1.7"/><circle cx="0" cy="0" r="10.5" fill="#D9AE8B" stroke="#111D1C" stroke-width="1.8"/><path d="M-10 -2A10 10 0 0 1 10 -2L10 -6A10 10 0 0 0 -10 -6Z" fill="#5A3A22"/></g><rect x="240" y="94" width="34" height="28" fill="#A8946C" stroke="#111D1C" stroke-width="2.2"/><line x1="240" y1="106" x2="274" y2="106" stroke="#111D1C" stroke-width="1.8"/></svg>`,
+  volunteer: `<svg viewBox="0 0 400 200" xmlns="http://www.w3.org/2000/svg"><rect width="400" height="200" fill="#CBE0E2"/><path d="M0 60h400v44H0z" fill="#C3D7D3"/><path d="M0 60h400" stroke="#111D1C" stroke-width="2.4"/><line x1="0" y1="60" x2="0" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="22" y1="60" x2="22" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="44" y1="60" x2="44" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="66" y1="60" x2="66" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="88" y1="60" x2="88" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="110" y1="60" x2="110" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="132" y1="60" x2="132" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="154" y1="60" x2="154" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="176" y1="60" x2="176" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="198" y1="60" x2="198" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="220" y1="60" x2="220" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="242" y1="60" x2="242" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="264" y1="60" x2="264" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="286" y1="60" x2="286" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="308" y1="60" x2="308" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="330" y1="60" x2="330" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="352" y1="60" x2="352" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="374" y1="60" x2="374" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="396" y1="60" x2="396" y2="104" stroke="#111D1C" stroke-width="1.4" opacity=".4"/><line x1="0" y1="70" x2="400" y2="70" stroke="#111D1C" stroke-width="1.2" opacity=".3"/><line x1="0" y1="81" x2="400" y2="81" stroke="#111D1C" stroke-width="1.2" opacity=".3"/><line x1="0" y1="92" x2="400" y2="92" stroke="#111D1C" stroke-width="1.2" opacity=".3"/><rect x="0" y="104" width="400" height="96" fill="#C8371F" opacity=".8"/><path d="M-40 200 L6 104" stroke="#F5F8F7" stroke-width="3" fill="none" opacity=".75"/><path d="M32 200 L78 104" stroke="#F5F8F7" stroke-width="3" fill="none" opacity=".75"/><path d="M104 200 L150 104" stroke="#F5F8F7" stroke-width="3" fill="none" opacity=".75"/><path d="M176 200 L222 104" stroke="#F5F8F7" stroke-width="3" fill="none" opacity=".75"/><path d="M248 200 L294 104" stroke="#F5F8F7" stroke-width="3" fill="none" opacity=".75"/><path d="M320 200 L366 104" stroke="#F5F8F7" stroke-width="3" fill="none" opacity=".75"/><path d="M392 200 L438 104" stroke="#F5F8F7" stroke-width="3" fill="none" opacity=".75"/><path d="M464 200 L510 104" stroke="#F5F8F7" stroke-width="3" fill="none" opacity=".75"/><path d="M0 104h400" stroke="#111D1C" stroke-width="2.4"/><path d="M22 90l56-40 56 40z" fill="#F4EFE2" stroke="#111D1C" stroke-width="2.6"/><path d="M22 90h112v8H22z" fill="#0E6E64" stroke="#111D1C" stroke-width="2.2"/><line x1="28" y1="98" x2="28" y2="150" stroke="#111D1C" stroke-width="2.6"/><line x1="128" y1="98" x2="128" y2="150" stroke="#111D1C" stroke-width="2.6"/><rect x="36" y="126" width="86" height="9" fill="#C9B893" stroke="#111D1C" stroke-width="2.2"/><rect x="42" y="110" width="9" height="16" rx="3" fill="#CBE0E2" stroke="#111D1C" stroke-width="1.6"/><rect x="55" y="110" width="9" height="16" rx="3" fill="#CBE0E2" stroke="#111D1C" stroke-width="1.6"/><rect x="68" y="110" width="9" height="16" rx="3" fill="#CBE0E2" stroke="#111D1C" stroke-width="1.6"/><rect x="81" y="110" width="9" height="16" rx="3" fill="#CBE0E2" stroke="#111D1C" stroke-width="1.6"/><rect x="94" y="110" width="9" height="16" rx="3" fill="#CBE0E2" stroke="#111D1C" stroke-width="1.6"/><rect x="107" y="110" width="9" height="16" rx="3" fill="#CBE0E2" stroke="#111D1C" stroke-width="1.6"/><g transform="translate(202,72) scale(0.94)"><rect x="-4" y="6" width="8" height="9" fill="#96684A" stroke="#111D1C" stroke-width="1.6"/><path d="M-13 44V18q0-7 7-7h12q7 0 7 7v26z" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.8"/><rect x="-19" y="16" width="6.5" height="26" rx="3" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.6"/><rect x="12.5" y="16" width="6.5" height="26" rx="3" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.6"/><rect x="-12.5" y="43" width="11" height="27" fill="#2F3E46" stroke="#111D1C" stroke-width="1.7"/><rect x="1.5" y="43" width="11" height="27" fill="#2F3E46" stroke="#111D1C" stroke-width="1.7"/><circle cx="0" cy="0" r="10.5" fill="#96684A" stroke="#111D1C" stroke-width="1.8"/><path d="M-10 -1a10 10 0 0 1 20 0 l0 -3a10 10 0 0 0 -20 0z M-10 -2 L-10 -6 A10 10 0 0 1 10 -6 L10 -2 Z" fill="#2C2320"/></g><path d="M190 84h24q4 0 4 5v27h-32V89q0-5 4-5z" fill="#E0A83A" stroke="#111D1C" stroke-width="1.9"/><path d="M188 96h32M188 106h32" stroke="#F5F8F7" stroke-width="3"/><line x1="202" y1="84" x2="202" y2="116" stroke="#111D1C" stroke-width="1.6"/><rect x="220" y="96" width="15" height="20" rx="2" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.9"/><rect x="223" y="93" width="9" height="5" fill="#111D1C"/><g transform="translate(310,78) scale(0.88) scale(-1,1)"><circle cx="0" cy="-13" r="5.5" fill="#5A3A22" stroke="#111D1C" stroke-width="1.6"/><rect x="-4" y="6" width="8" height="9" fill="#F0CDA8" stroke="#111D1C" stroke-width="1.6"/><path d="M-13 44V18q0-7 7-7h12q7 0 7 7v26z" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.8"/><rect x="-19" y="16" width="6.5" height="26" rx="3" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.6"/><rect x="12.5" y="16" width="6.5" height="26" rx="3" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.6"/><rect x="-12.5" y="43" width="11" height="27" fill="#3A4A55" stroke="#111D1C" stroke-width="1.7"/><rect x="1.5" y="43" width="11" height="27" fill="#3A4A55" stroke="#111D1C" stroke-width="1.7"/><circle cx="0" cy="0" r="10.5" fill="#F0CDA8" stroke="#111D1C" stroke-width="1.8"/><path d="M-10 -2A10 10 0 0 1 10 -2L10 -6A10 10 0 0 0 -10 -6Z" fill="#5A3A22"/></g><path d="M299 89h22q4 0 4 5v25h-30V94q0-5 4-5z" fill="#E0A83A" stroke="#111D1C" stroke-width="1.9"/><path d="M297 100h30M297 109h30" stroke="#F5F8F7" stroke-width="3"/><line x1="310" y1="89" x2="310" y2="119" stroke="#111D1C" stroke-width="1.6"/><rect x="286" y="98" width="9" height="18" rx="2" fill="#111D1C"/><line x1="290" y1="98" x2="290" y2="90" stroke="#111D1C" stroke-width="2"/><rect x="258" y="14" width="4" height="46" fill="#111D1C"/><path d="M262 14h34l-8 11 8 11h-34z" fill="#C8371F" stroke="#111D1C" stroke-width="2"/><rect x="352" y="20" width="4" height="40" fill="#111D1C"/><path d="M356 20h30l-7 10 7 10h-30z" fill="#0E6E64" stroke="#111D1C" stroke-width="2"/></svg>`,
+  coast: `<svg viewBox="0 0 400 200" xmlns="http://www.w3.org/2000/svg"><rect width="400" height="200" fill="#CBE0E2"/><circle cx="330" cy="40" r="20" fill="#F4EFE2" stroke="#111D1C" stroke-width="2.2"/><path d="M0 74q40-16 84-8t70 4 76-10 84 6 86-4v22H0z" fill="#C3D7D3" stroke="#111D1C" stroke-width="2.2"/><rect x="0" y="94" width="400" height="60" fill="#579C92"/><path d="M-20 104q14-8 28 0t28 0" fill="none" stroke="#F5F8F7" stroke-width="2.4"/><path d="M34 118q14-8 28 0t28 0" fill="none" stroke="#F5F8F7" stroke-width="2.4"/><path d="M88 132q14-8 28 0t28 0" fill="none" stroke="#F5F8F7" stroke-width="2.4"/><path d="M142 104q14-8 28 0t28 0" fill="none" stroke="#F5F8F7" stroke-width="2.4"/><path d="M196 118q14-8 28 0t28 0" fill="none" stroke="#F5F8F7" stroke-width="2.4"/><path d="M250 132q14-8 28 0t28 0" fill="none" stroke="#F5F8F7" stroke-width="2.4"/><path d="M304 104q14-8 28 0t28 0" fill="none" stroke="#F5F8F7" stroke-width="2.4"/><path d="M358 118q14-8 28 0t28 0" fill="none" stroke="#F5F8F7" stroke-width="2.4"/><path d="M412 132q14-8 28 0t28 0" fill="none" stroke="#F5F8F7" stroke-width="2.4"/><path d="M0 150q60 10 130 6t120-8 150 6v46H0z" fill="#D8CCB2" stroke="#111D1C" stroke-width="2.4"/><path d="M244 158c-18-2-30 8-30 20s14 20 34 18 34-10 32-22-18-14-36-16z" fill="#C3D7D3" stroke="#111D1C" stroke-width="2.4"/><path d="M228 172q10-6 22-2M240 186q12-4 22-10" fill="none" stroke="#111D1C" stroke-width="1.8"/><path d="M318 200c-14-4-22-14-20-24 12-4 24 8 20 24z" fill="#0E6E64" stroke="#111D1C" stroke-width="2"/><path d="M336 200c10-6 14-18 10-26-12-2-18 12-10 26z" fill="#0E6E64" stroke="#111D1C" stroke-width="2"/><g transform="translate(96,96) scale(0.92)"><rect x="-4" y="6" width="8" height="9" fill="#96684A" stroke="#111D1C" stroke-width="1.6"/><path d="M-13 44V18q0-7 7-7h12q7 0 7 7v26z" fill="#E0A83A" stroke="#111D1C" stroke-width="1.8"/><rect x="-19" y="16" width="6.5" height="26" rx="3" fill="#E0A83A" stroke="#111D1C" stroke-width="1.6"/><rect x="12.5" y="16" width="6.5" height="26" rx="3" fill="#E0A83A" stroke="#111D1C" stroke-width="1.6"/><rect x="-12.5" y="43" width="11" height="27" fill="#2F3E46" stroke="#111D1C" stroke-width="1.7"/><rect x="1.5" y="43" width="11" height="27" fill="#2F3E46" stroke="#111D1C" stroke-width="1.7"/><circle cx="0" cy="0" r="10.5" fill="#96684A" stroke="#111D1C" stroke-width="1.8"/><path d="M-10 -1a10 10 0 0 1 20 0 l0 -3a10 10 0 0 0 -20 0z M-10 -2 L-10 -6 A10 10 0 0 1 10 -6 L10 -2 Z" fill="#2C2320"/></g><rect x="74" y="112" width="26" height="9" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.7"/><rect x="116" y="124" width="20" height="26" rx="3" fill="#CBE0E2" stroke="#111D1C" stroke-width="2"/><rect x="116" y="136" width="20" height="14" fill="#579C92"/><rect x="113" y="120" width="26" height="5" fill="#111D1C"/><g transform="translate(178,104) scale(0.86) scale(-1,1)"><circle cx="0" cy="-13" r="5.5" fill="#5A3A22" stroke="#111D1C" stroke-width="1.6"/><rect x="-4" y="6" width="8" height="9" fill="#F0CDA8" stroke="#111D1C" stroke-width="1.6"/><path d="M-13 44V18q0-7 7-7h12q7 0 7 7v26z" fill="#C8371F" stroke="#111D1C" stroke-width="1.8"/><rect x="-19" y="16" width="6.5" height="26" rx="3" fill="#C8371F" stroke="#111D1C" stroke-width="1.6"/><rect x="12.5" y="16" width="6.5" height="26" rx="3" fill="#C8371F" stroke="#111D1C" stroke-width="1.6"/><rect x="-12.5" y="43" width="11" height="27" fill="#3A4A55" stroke="#111D1C" stroke-width="1.7"/><rect x="1.5" y="43" width="11" height="27" fill="#3A4A55" stroke="#111D1C" stroke-width="1.7"/><circle cx="0" cy="0" r="10.5" fill="#F0CDA8" stroke="#111D1C" stroke-width="1.8"/><path d="M-10 -2A10 10 0 0 1 10 -2L10 -6A10 10 0 0 0 -10 -6Z" fill="#5A3A22"/></g><rect x="160" y="118" width="18" height="24" rx="2" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.9"/><rect x="163" y="114" width="11" height="5" fill="#111D1C"/><path d="M40 196l-6-30h30l-6 30z" fill="#F4EFE2" stroke="#111D1C" stroke-width="2.2"/><path d="M36 176h26" stroke="#111D1C" stroke-width="1.8"/></svg>`,
+  office: `<svg viewBox="0 0 400 200" xmlns="http://www.w3.org/2000/svg"><rect width="400" height="200" fill="#DCE7E4"/><rect x="0" y="0" width="400" height="12" fill="#C3D7D3"/><rect x="232" y="24" width="150" height="94" fill="#CBE0E2" stroke="#111D1C" stroke-width="2.6"/><path d="M232 71h150M307 24v94" stroke="#111D1C" stroke-width="2"/><rect x="242" y="44" width="20" height="30" fill="#C3D7D3" opacity=".8"/><rect x="272" y="58" width="20" height="16" fill="#C3D7D3" opacity=".8"/><rect x="302" y="44" width="20" height="30" fill="#C3D7D3" opacity=".8"/><rect x="332" y="58" width="20" height="16" fill="#C3D7D3" opacity=".8"/><rect x="362" y="44" width="20" height="30" fill="#C3D7D3" opacity=".8"/><rect x="20" y="26" width="104" height="72" fill="#F5F8F7" stroke="#111D1C" stroke-width="2.4"/><text x="72" y="44" text-anchor="middle" font-family="monospace" font-size="9" fill="#0E6E64">CAREERS SERVICE</text><path d="M34 84l16-22 12 14 10-12 18 20z" fill="#579C92" stroke="#111D1C" stroke-width="1.8"/><rect x="140" y="44" width="76" height="54" fill="#C9B893" stroke="#111D1C" stroke-width="2.2"/><rect x="146" y="50" width="20" height="22" fill="#0E6E64" stroke="#111D1C" stroke-width="1.5"/><rect x="170" y="50" width="20" height="22" fill="#C8371F" stroke="#111D1C" stroke-width="1.5"/><rect x="194" y="50" width="20" height="22" fill="#E0A83A" stroke="#111D1C" stroke-width="1.5"/><rect x="146" y="76" width="20" height="22" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.5"/><rect x="170" y="76" width="20" height="22" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.5"/><rect x="194" y="76" width="20" height="22" fill="#579C92" stroke="#111D1C" stroke-width="1.5"/><rect x="0" y="150" width="400" height="50" fill="#D8CCB2"/><line x1="0" y1="150" x2="400" y2="150" stroke="#111D1C" stroke-width="2.4"/><rect x="96" y="124" width="212" height="12" rx="2" fill="#F4EFE2" stroke="#111D1C" stroke-width="2.4"/><rect x="104" y="136" width="9" height="34" fill="#A8946C" stroke="#111D1C" stroke-width="2"/><rect x="292" y="136" width="9" height="34" fill="#A8946C" stroke="#111D1C" stroke-width="2"/><g transform="translate(146,88) scale(0.92)"><path d="M-15 40V20q0-8 8-8h14q8 0 8 8v20z" fill="#0E6E64" stroke="#111D1C" stroke-width="1.8"/><rect x="-4" y="5" width="8" height="9" fill="#D9AE8B" stroke="#111D1C" stroke-width="1.6"/><circle cx="0" cy="-1" r="10.5" fill="#D9AE8B" stroke="#111D1C" stroke-width="1.8"/><path d="M-10.5 -3A10.5 10.5 0 0 1 10.5 -3L10.5 -7A10.5 10.5 0 0 0 -10.5 -7Z" fill="#5A3A22"/></g><g transform="translate(258,92) scale(0.9)"><path d="M-15 40V20q0-8 8-8h14q8 0 8 8v20z" fill="#C8371F" stroke="#111D1C" stroke-width="1.8"/><rect x="-4" y="5" width="8" height="9" fill="#96684A" stroke="#111D1C" stroke-width="1.6"/><circle cx="0" cy="-1" r="10.5" fill="#96684A" stroke="#111D1C" stroke-width="1.8"/><path d="M-10.5 -3A10.5 10.5 0 0 1 10.5 -3L10.5 -7A10.5 10.5 0 0 0 -10.5 -7Z" fill="#2C2320"/></g><rect x="186" y="106" width="40" height="20" rx="2" fill="#111D1C"/><rect x="190" y="110" width="32" height="13" fill="#CBE0E2"/><path d="M232 118h30l-3 6h-24z" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.7"/><rect x="126" y="112" width="26" height="14" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.7"/><line x1="130" y1="116" x2="148" y2="116" stroke="#C3D7D3" stroke-width="2"/><line x1="130" y1="120" x2="148" y2="120" stroke="#C3D7D3" stroke-width="2"/><line x1="130" y1="124" x2="148" y2="124" stroke="#C3D7D3" stroke-width="2"/></svg>`,
+  lecture: `<svg viewBox="0 0 400 200" xmlns="http://www.w3.org/2000/svg"><rect width="400" height="200" fill="#DCE7E4"/><rect x="46" y="14" width="230" height="92" fill="#111D1C" stroke="#111D1C" stroke-width="2.6"/><rect x="52" y="20" width="218" height="80" fill="#1C3330"/><path d="M70 88V40M70 88h180" fill="none" stroke="#F4EFE2" stroke-width="2.4"/><path d="M70 82q40-18 70-30t76-14" fill="none" stroke="#E0A83A" stroke-width="3"/><path d="M70 44q46 22 74 26t76 10" fill="none" stroke="#579C92" stroke-width="3"/><circle cx="182" cy="53" r="4.5" fill="#C8371F"/><text x="196" y="34" font-family="monospace" font-size="10" fill="#F4EFE2">P*</text><rect x="292" y="20" width="94" height="86" fill="#F5F8F7" stroke="#111D1C" stroke-width="2.4"/><line x1="302" y1="34" x2="376" y2="34" stroke="#C3D7D3" stroke-width="3.4"/><line x1="302" y1="47" x2="352" y2="47" stroke="#C3D7D3" stroke-width="3.4"/><line x1="302" y1="60" x2="328" y2="60" stroke="#C3D7D3" stroke-width="3.4"/><line x1="302" y1="73" x2="376" y2="73" stroke="#C3D7D3" stroke-width="3.4"/><line x1="302" y1="86" x2="352" y2="86" stroke="#C3D7D3" stroke-width="3.4"/><rect x="0" y="150" width="400" height="50" fill="#D8CCB2"/><line x1="0" y1="150" x2="400" y2="150" stroke="#111D1C" stroke-width="2.4"/><rect x="22" y="112" width="120" height="10" rx="2" fill="#C9B893" stroke="#111D1C" stroke-width="2.2"/><rect x="28" y="122" width="8" height="28" fill="#A8946C" stroke="#111D1C" stroke-width="1.9"/><rect x="128" y="122" width="8" height="28" fill="#A8946C" stroke="#111D1C" stroke-width="1.9"/><g transform="translate(60,80) scale(0.82)"><path d="M-15 40V20q0-8 8-8h14q8 0 8 8v20z" fill="#5B4B8A" stroke="#111D1C" stroke-width="1.8"/><rect x="-4" y="5" width="8" height="9" fill="#96684A" stroke="#111D1C" stroke-width="1.6"/><circle cx="0" cy="-1" r="10.5" fill="#96684A" stroke="#111D1C" stroke-width="1.8"/><path d="M-10.5 -3A10.5 10.5 0 0 1 10.5 -3L10.5 -7A10.5 10.5 0 0 0 -10.5 -7Z" fill="#2C2320"/></g><g transform="translate(112,84) scale(0.8)"><path d="M-15 40V20q0-8 8-8h14q8 0 8 8v20z" fill="#F4EFE2" stroke="#111D1C" stroke-width="1.8"/><rect x="-4" y="5" width="8" height="9" fill="#F0CDA8" stroke="#111D1C" stroke-width="1.6"/><circle cx="0" cy="-1" r="10.5" fill="#F0CDA8" stroke="#111D1C" stroke-width="1.8"/><path d="M-10.5 -3A10.5 10.5 0 0 1 10.5 -3L10.5 -7A10.5 10.5 0 0 0 -10.5 -7Z" fill="#5A3A22"/></g><rect x="46" y="100" width="26" height="12" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.6"/><rect x="100" y="102" width="26" height="10" fill="#CBE0E2" stroke="#111D1C" stroke-width="1.6"/><rect x="228" y="106" width="72" height="10" rx="2" fill="#A8946C" stroke="#111D1C" stroke-width="2.2"/><rect x="236" y="116" width="8" height="34" fill="#A8946C" stroke="#111D1C" stroke-width="1.9"/><rect x="284" y="116" width="8" height="34" fill="#A8946C" stroke="#111D1C" stroke-width="1.9"/><g transform="translate(330,68) scale(0.92) scale(-1,1)"><circle cx="0" cy="-13" r="5.5" fill="#5A3A22" stroke="#111D1C" stroke-width="1.6"/><rect x="-4" y="6" width="8" height="9" fill="#D9AE8B" stroke="#111D1C" stroke-width="1.6"/><path d="M-13 44V18q0-7 7-7h12q7 0 7 7v26z" fill="#0E6E64" stroke="#111D1C" stroke-width="1.8"/><rect x="-19" y="16" width="6.5" height="26" rx="3" fill="#0E6E64" stroke="#111D1C" stroke-width="1.6"/><rect x="12.5" y="16" width="6.5" height="26" rx="3" fill="#0E6E64" stroke="#111D1C" stroke-width="1.6"/><rect x="-12.5" y="43" width="11" height="27" fill="#2F3E46" stroke="#111D1C" stroke-width="1.7"/><rect x="1.5" y="43" width="11" height="27" fill="#2F3E46" stroke="#111D1C" stroke-width="1.7"/><circle cx="0" cy="0" r="10.5" fill="#D9AE8B" stroke="#111D1C" stroke-width="1.8"/><path d="M-10 -2A10 10 0 0 1 10 -2L10 -6A10 10 0 0 0 -10 -6Z" fill="#5A3A22"/></g><rect x="306" y="94" width="18" height="12" fill="#F5F8F7" stroke="#111D1C" stroke-width="1.7"/></svg>`,
+};
+
+/* ETS: "progress through the sentences corresponds to visual movement through
+   related parts of the illustration on the screen." Approximated as a slow pan
+   across the scene, one step per item. */
+const Scene = ({ id, label, step = 0, steps = 7 }) => {
+  const t = steps > 1 ? step / (steps - 1) : 0.5;
+  const z = 1.3;
+  const shift = (0.5 - t) * (z - 1) * 100;
+  return (
+    <figure className="scene" role="img" aria-label={label}>
+      <div className="scene-pan" style={{ transform: `scale(${z}) translateX(${shift}%)` }}
+        dangerouslySetInnerHTML={{ __html: SCENE_SVG[id] || SCENE_SVG.library }} />
+    </figure>
+  );
+};
+
+/* ---------- linguistics helpers ---------- */
+
+const FUNCTION_WORDS = new Set(
+  ("a an the and or but so nor for yet of to in on at by with from into onto over under about as if then than that this these those there here is am are was were be been being do does did done have has had will would shall should can could may might must not no yes it its it's he she they them him her his hers we us our ours you your yours i me my mine who whom whose which what when where how why all any some each every both few more most other such only own same too very just now up down out off out again further once during before after above below between through against upon per via").split(
+    /\s+/
+  )
+);
+
+const NUM_MAP = {
+  "1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six",
+  "7": "seven", "8": "eight", "9": "nine", "10": "ten", "11": "eleven",
+  "12": "twelve", "15": "fifteen", "20": "twenty", "24": "twentyfour",
+  "45": "fortyfive", "40": "forty",
+};
+
+function normWord(w) {
+  let s = w.toLowerCase().replace(/[^a-z0-9']/g, "");
+  if (NUM_MAP[s]) s = NUM_MAP[s];
+  s = s.replace(/[''`]/g, "'");
+  return s;
+}
+
+function tokenise(text) {
+  return (text.match(/[A-Za-z0-9][A-Za-z0-9'’-]*/g) || []).map((raw) => ({
+    raw,
+    norm: normWord(raw),
+  }));
+}
+
+function syllables(word) {
+  const w = word.toLowerCase().replace(/[^a-z]/g, "");
+  if (!w) return 0;
+  if (w.length <= 3) return 1;
+  let s = w.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, "").replace(/^y/, "");
+  const m = s.match(/[aeiouy]{1,2}/g);
+  return Math.max(1, m ? m.length : 1);
+}
+
+const sentenceSyllables = (t) =>
+  tokenise(t).reduce((a, w) => a + syllables(w.raw), 0);
+
+const isContent = (norm) => norm.length > 0 && !FUNCTION_WORDS.has(norm);
+
+/* ---------- word-level alignment (Levenshtein backtrace) ---------- */
+
+function align(ref, hyp) {
+  const n = ref.length, m = hyp.length;
+  const d = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  const bt = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(""));
+  for (let i = 1; i <= n; i++) { d[i][0] = i; bt[i][0] = "D"; }
+  for (let j = 1; j <= m; j++) { d[0][j] = j; bt[0][j] = "I"; }
+  for (let i = 1; i <= n; i++) {
+    for (let j = 1; j <= m; j++) {
+      const cost = ref[i - 1].norm === hyp[j - 1].norm ? 0 : 1.05;
+      const sub = d[i - 1][j - 1] + cost;
+      const del = d[i - 1][j] + 1;
+      const ins = d[i][j - 1] + 1;
+      const best = Math.min(sub, del, ins);
+      d[i][j] = best;
+      bt[i][j] = best === sub ? (cost === 0 ? "M" : "S") : best === del ? "D" : "I";
+    }
+  }
+  const ops = [];
+  let i = n, j = m;
+  while (i > 0 || j > 0) {
+    const op = i === 0 ? "I" : j === 0 ? "D" : bt[i][j];
+    if (op === "M" || op === "S") { ops.push({ op, ref: ref[i - 1], hyp: hyp[j - 1], ri: i - 1 }); i--; j--; }
+    else if (op === "D") { ops.push({ op: "D", ref: ref[i - 1], hyp: null, ri: i - 1 }); i--; }
+    else { ops.push({ op: "I", ref: null, hyp: hyp[j - 1], ri: i }); j--; }
+  }
+  ops.reverse();
+  // detect word-order swaps: a deleted ref word reappearing as a nearby insertion
+  for (let a = 0; a < ops.length; a++) {
+    if (ops[a].op !== "D") continue;
+    for (let b = Math.max(0, a - 3); b < Math.min(ops.length, a + 4); b++) {
+      if (ops[b].op === "I" && ops[b].hyp.norm === ops[a].ref.norm) {
+        ops[a].op = "O"; ops[b].op = "OI"; break;
+      }
+    }
+  }
+  return ops;
+}
+
+/* ---------- scoring, modelled on the published 0-5 rubric ---------- */
+
+const SUFFIXES = ["s","es","ed","d","ing","ies"];
+function stem(w) {
+  for (const suf of SUFFIXES) if (w.length > suf.length + 2 && w.endsWith(suf)) return w.slice(0, -suf.length);
+  return w;
+}
+/* ETS band 4 tolerates a tense/aspect/number slip, and a content word "replaced
+   with a related word". Approximate both from surface form. */
+function relation(a, b) {
+  if (stem(a) === stem(b)) return "morph";
+  const n = Math.min(a.length, b.length);
+  let i = 0; while (i < n && a[i] === b[i]) i++;
+  if (i >= 4 || a.includes(b) || b.includes(a)) return "near";
+  return "other";
+}
+
+function scoreResponse({ ops, refWords, leadInMs, restart, mode, refSyll, speechMs }) {
+  const refOps = ops.filter((o) => o.ref);
+  const total = refOps.length;
+  if (!total) return null;
+  const produced = ops.some((o) => o.hyp);
+
+  let contentMiss = 0, contentSub = 0, contentNear = 0, functionErrors = 0,
+      morphErrors = 0, orderErrors = 0, correct = 0, contentTotal = 0, contentCorrect = 0;
+  const lossPositions = [];
+  const covered = refOps.map((o) => o.op === "M" || o.op === "O" || o.op === "S");
+
+  refOps.forEach((o, idx) => {
+    const content = isContent(o.ref.norm);
+    if (content) contentTotal++;
+    if (o.op === "M") { correct++; if (content) contentCorrect++; return; }
+    if (o.op === "O") { orderErrors++; correct += 0.5; if (content) contentCorrect += 0.5; return; }
+    lossPositions.push(idx / Math.max(1, total - 1));
+    if (o.op === "S") {
+      const rel = relation(o.ref.norm, o.hyp.norm);
+      if (rel === "morph") { morphErrors++; correct += 0.5; if (content) contentCorrect += 0.5; return; }
+      if (!content) { functionErrors++; return; }
+      if (rel === "near") { contentNear++; contentCorrect += 0.25; return; }
+      contentSub++; return;
+    }
+    if (content) contentMiss++; else functionErrors++;
+  });
+
+  const insertions = ops.filter((o) => o.op === "I").length;
+  const overallAcc = correct / total;
+  const contentAcc = contentTotal ? contentCorrect / contentTotal : 1;
+  const contentErrors = contentMiss + contentSub + contentNear;
+  const exact = contentErrors === 0 && functionErrors === 0 && morphErrors === 0
+                && orderErrors === 0 && insertions === 0;
+
+  /* band 2 turns on "not a self-standing sentence", so measure truncation at
+     either end rather than raw accuracy */
+  let lead = 0; while (lead < total && !covered[lead]) lead++;
+  let tail = 0; while (tail < total && !covered[total - 1 - tail]) tail++;
+  const truncated = tail / total >= 0.25 || lead / total >= 0.25;
+  const minorCount = functionErrors + morphErrors + orderErrors + insertions;
+
+  let score;
+  if (!produced) score = 0;
+  else if (overallAcc < 0.2) score = 1;
+  else if (exact) score = 5;
+  else if (!truncated && contentErrors === 0 && minorCount <= 2) score = 4;
+  else if (!truncated && contentErrors === 1 && (contentNear === 1 || refWords >= 11) && functionErrors <= 1) score = 4;
+  else if (!truncated && contentAcc >= 0.5) score = 3;
+  else if (overallAcc >= 0.35) score = 2;
+  else score = 1;
+
+  /* Delivery is measured but NOT scored: the published ETS guide for this task
+     bands on repeat accuracy and intelligibility only, and explicitly permits
+     self-correction. Lead-in latency stays a diagnostic. */
+  const flags = [];
+  if (mode === "speak") {
+    if (leadInMs != null && leadInMs > 1500) flags.push("slow start");
+    if (restart) flags.push("self-corrected");
+    if (speechMs && refSyll && refSyll / (speechMs / 1000) < 1.7) flags.push("slow delivery");
+  }
+
+  return { score, base: score, penalty: 0, flags, exact,
+           contentErrors, contentMiss, contentSub, contentNear, functionErrors,
+           morphErrors, insertions, orderErrors, truncated,
+           overallAcc, contentAcc, total, lossPositions };
+}
+
+const RUBRIC = {
+  5: "Exact repetition of the prompt, fully intelligible.",
+  4: "Meaning captured but not exact: one or two function words, a tense or number marker, two words transposed, or one content word missing in a longer sentence or swapped for a related one. Self-correction is allowed if you finish.",
+  3: "Essentially a full sentence, but the original meaning is not accurately captured: several function words changed, or a content word substantively altered.",
+  2: "A significant part of the prompt is missing. Not a self-standing sentence, meaning is fragmentary.",
+  1: "Only a few words. Most of the prompt is missing or unintelligible.",
+  0: "No response, no English, or content entirely unconnected to the prompt.",
+};
+
+/* ---------- storage ---------- */
+
+const KEY_ATTEMPTS = "toefl-lr:attempts-v1";
+const KEY_SETTINGS = "toefl-lr:settings-v1";
+
+async function loadJSON(key, fallback) {
+  try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fallback; }
+  catch { return fallback; }
+}
+async function saveJSON(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* quota */ }
+}
+
+/* ---------- small UI atoms ---------- */
+
+const Metric = ({ label, value, unit, tone }) => (
+  <div className="metric">
+    <span className="metric-label">{label}</span>
+    <span className="metric-value" data-tone={tone || "neutral"}>
+      {value}
+      {unit && <span className="metric-unit">{unit}</span>}
+    </span>
+  </div>
+);
+
+const ScorePip = ({ n }) => (
+  <span className="pip" data-band={n}>{n}</span>
+);
+
+/* ---------- the timing tape: the signature view ---------- */
+
+function TimingTape({ audioMs, gapMs, leadInMs, speechMs, windowMs }) {
+  const totalMs = audioMs + gapMs + windowMs;
+  const pct = (ms) => `${(ms / totalMs) * 100}%`;
+  const lead = leadInMs == null ? 0 : Math.min(leadInMs, windowMs);
+  const speech = Math.min(speechMs || 0, windowMs - lead);
+  const unused = Math.max(0, windowMs - lead - speech);
+  return (
+    <div className="tape" aria-label="Timing tape">
+      <div className="tape-track">
+        <div className="seg seg-audio" style={{ width: pct(audioMs) }}><span>audio</span></div>
+        <div className="seg seg-gap" style={{ width: pct(gapMs) }} />
+        <div className="seg seg-lead" style={{ width: pct(lead) }}>{lead > 700 && <span>silence</span>}</div>
+        <div className="seg seg-speech" style={{ width: pct(speech) }}><span>you</span></div>
+        <div className="seg seg-unused" style={{ width: pct(unused) }} />
+      </div>
+      <div className="tape-legend">
+        <span><i className="sw sw-audio" />prompt {(audioMs / 1000).toFixed(1)}s</span>
+        <span><i className="sw sw-lead" />lead-in {leadInMs == null ? "—" : (leadInMs / 1000).toFixed(2) + "s"}</span>
+        <span><i className="sw sw-speech" />your speech {speechMs ? (speechMs / 1000).toFixed(1) + "s" : "—"}</span>
+        <span><i className="sw sw-unused" />unused {(unused / 1000).toFixed(1)}s</span>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- diff renderer ---------- */
+
+function DiffView({ ops }) {
+  return (
+    <p className="diff">
+      {ops.map((o, i) => {
+        if (o.op === "I") return <span key={i} className="w w-ins">{o.hyp.raw}</span>;
+        if (o.op === "OI") return null;
+        const cls =
+          o.op === "M" ? "w-ok" :
+          o.op === "O" ? "w-order" :
+          o.op === "S" ? (isContent(o.ref.norm) ? "w-sub-content" : "w-sub-func") :
+          isContent(o.ref.norm) ? "w-miss-content" : "w-miss-func";
+        return (
+          <span key={i} className={`w ${cls}`}>
+            {o.ref.raw}
+            {o.op === "S" && <em className="said">{o.hyp.raw}</em>}
+          </span>
+        );
+      })}
+    </p>
+  );
+}
+
+/* ============================================================
+   MAIN
+   ============================================================ */
+
+function App() {
+  const [tab, setTab] = useState("drill");
+  const [settings, setSettings] = useState({
+    gapMs: 1000, mode: "speak", rate: 0.95, voiceURI: "", focus: "all", speakIntro: true,
+  });
+  const [attempts, setAttempts] = useState([]);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      const [a, s] = await Promise.all([
+        loadJSON(KEY_ATTEMPTS, []),
+        loadJSON(KEY_SETTINGS, null),
+      ]);
+      setAttempts(a);
+      if (s) setSettings((p) => ({ ...p, ...s }));
+      setReady(true);
+    })();
+  }, []);
+
+  const persistAttempts = useCallback((next) => {
+    setAttempts(next);
+    saveJSON(KEY_ATTEMPTS, next.slice(-400));
+  }, []);
+
+  const updateSettings = useCallback((patch) => {
+    setSettings((p) => {
+      const next = { ...p, ...patch };
+      saveJSON(KEY_SETTINGS, next);
+      return next;
+    });
+  }, []);
+
+  return (
+    <div className="app">
+      <style>{CSS}</style>
+      <header className="masthead">
+        <div>
+          <p className="eyebrow">TOEFL iBT 2026 · Speaking Task 1</p>
+          <h1>Listen and Repeat</h1>
+        </div>
+        <nav className="tabs" role="tablist">
+          {[["drill", "Drill"], ["log", "Log"], ["report", "Report"], ["spec", "Format"]].map(([k, label]) => (
+            <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "tab on" : "tab"} onClick={() => setTab(k)}>
+              {label}
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      {!ready ? (
+        <p className="loading">Loading your history…</p>
+      ) : tab === "drill" ? (
+        <Drill settings={settings} updateSettings={updateSettings} attempts={attempts} onFinish={persistAttempts} />
+      ) : tab === "log" ? (
+        <Log attempts={attempts} onClear={() => persistAttempts([])} />
+      ) : tab === "report" ? (
+        <Report attempts={attempts} />
+      ) : (
+        <Spec />
+      )}
+    </div>
+  );
+}
+
+/* ============================================================
+   DRILL
+   ============================================================ */
+
+const PHASE = { IDLE: "idle", PLAYING: "playing", GAP: "gap", RECORD: "record", REVIEW: "review", DONE: "done" };
+
+function Drill({ settings, updateSettings, attempts, onFinish }) {
+  const [scenarioIdx, setScenarioIdx] = useState(0);
+  const [itemIdx, setItemIdx] = useState(0);
+  const [phase, setPhase] = useState(PHASE.IDLE);
+  const [remaining, setRemaining] = useState(0);
+  const [typed, setTyped] = useState("");
+  const [results, setResults] = useState([]);
+  const [current, setCurrent] = useState(null);
+  const [voices, setVoices] = useState([]);
+  const [micError, setMicError] = useState("");
+  const [interim, setInterim] = useState("");
+  const [level, setLevel] = useState(0);
+
+  const scenario = SCENARIOS[scenarioIdx];
+  const items = useMemo(() => {
+    const idx = FOCUS[settings.focus] || FOCUS.all;
+    return idx.map((i) => ({ i, ...scenario.lines[i], windowMs: WINDOWS[i] * 1000 }));
+  }, [scenario, settings.longOnly]);
+
+  const item = items[itemIdx];
+
+  const recogRef = useRef(null);
+  const streamRef = useRef(null);
+  const audioCtxRef = useRef(null);
+  const rafRef = useRef(null);
+  const timerRef = useRef(null);
+  const beepAtRef = useRef(0);
+  const onsetRef = useRef(null);
+  const lastVoiceRef = useRef(null);
+  const audioMsRef = useRef(0);
+  const finalRef = useRef("");
+  const segmentsRef = useRef(0);
+  const typedStartRef = useRef(0);
+  const firstKeyRef = useRef(null);
+  const inputRef = useRef(null);
+  const typedRef = useRef("");
+  const finishRef = useRef(null);
+
+  /* voices */
+  useEffect(() => {
+    const load = () => setVoices(window.speechSynthesis?.getVoices?.() || []);
+    load();
+    window.speechSynthesis?.addEventListener?.("voiceschanged", load);
+    return () => window.speechSynthesis?.removeEventListener?.("voiceschanged", load);
+  }, []);
+
+  const enVoices = useMemo(
+    () => voices.filter((v) => /^en(-|_|$)/i.test(v.lang)),
+    [voices]
+  );
+
+  const cleanup = useCallback(() => {
+    clearInterval(timerRef.current);
+    cancelAnimationFrame(rafRef.current);
+    try { recogRef.current?.stop?.(); } catch {}
+    recogRef.current = null;
+    streamRef.current?.getTracks?.().forEach((t) => t.stop());
+    streamRef.current = null;
+    try { audioCtxRef.current?.close?.(); } catch {}
+    audioCtxRef.current = null;
+  }, []);
+
+  useEffect(() => () => { cleanup(); window.speechSynthesis?.cancel?.(); }, [cleanup]);
+
+  const beep = useCallback(() => {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = 880;
+      osc.type = "sine";
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.18);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.2);
+      setTimeout(() => ctx.close().catch(() => {}), 400);
+    } catch {}
+  }, []);
+
+  /* ---- finish an item ---- */
+  const finishItem = useCallback((transcriptOverride) => {
+    clearInterval(timerRef.current);
+    cancelAnimationFrame(rafRef.current);
+    try { recogRef.current?.stop?.(); } catch {}
+    streamRef.current?.getTracks?.().forEach((t) => t.stop());
+    streamRef.current = null;
+
+    const isSpeak = settings.mode === "speak";
+    const hypText = (transcriptOverride ?? (isSpeak ? finalRef.current : typedRef.current)).trim();
+    const ref = tokenise(item.text);
+    const hyp = tokenise(hypText);
+    const ops = align(ref, hyp);
+    const refSyll = sentenceSyllables(item.text);
+    const leadInMs = isSpeak
+      ? (onsetRef.current ? onsetRef.current - beepAtRef.current : null)
+      : (firstKeyRef.current ? firstKeyRef.current - beepAtRef.current : null);
+    const speechMs = isSpeak
+      ? (onsetRef.current && lastVoiceRef.current ? lastVoiceRef.current - onsetRef.current : null)
+      : (firstKeyRef.current ? Date.now() - firstKeyRef.current : null);
+
+    const scored = scoreResponse({
+      ops, refWords: ref.length, leadInMs, restart: segmentsRef.current > 1,
+      mode: settings.mode, refSyll, speechMs,
+    });
+
+    const record = {
+      ts: Date.now(),
+      scenario: scenario.id,
+      scenarioTitle: scenario.title,
+      itemIndex: item.i,
+      text: item.text,
+      level: item.level,
+      structure: item.structure,
+      words: ref.length,
+      syllables: refSyll,
+      mode: settings.mode,
+      transcript: hypText,
+      leadInMs, speechMs,
+      audioMs: audioMsRef.current,
+      windowMs: item.windowMs,
+      gapMs: settings.gapMs,
+      ...scored,
+      opsLite: ops.map((o) => ({
+        op: o.op,
+        r: o.ref?.raw ?? null,
+        h: o.hyp?.raw ?? null,
+        c: o.ref ? isContent(o.ref.norm) : null,
+      })),
+    };
+    setCurrent({ ...record, ops });
+    setResults((r) => [...r, record]);
+    setPhase(PHASE.REVIEW);
+  }, [item, scenario, settings]);
+
+  useEffect(() => { finishRef.current = finishItem; }, [finishItem]);
+
+  /* ---- start recording window ---- */
+  const startRecording = useCallback(async () => {
+    beepAtRef.current = Date.now();
+    onsetRef.current = null;
+    lastVoiceRef.current = null;
+    finalRef.current = "";
+    segmentsRef.current = 0;
+    firstKeyRef.current = null;
+    setInterim("");
+    setTyped("");
+    typedRef.current = "";
+    setPhase(PHASE.RECORD);
+    setRemaining(item.windowMs);
+
+    timerRef.current = setInterval(() => {
+      const left = item.windowMs - (Date.now() - beepAtRef.current);
+      if (left <= 0) { clearInterval(timerRef.current); finishRef.current?.(); }
+      else setRemaining(left);
+    }, 60);
+
+    if (settings.mode === "type") {
+      typedStartRef.current = Date.now();
+      setTimeout(() => inputRef.current?.focus(), 30);
+      return;
+    }
+
+    /* voice activity detection for real lead-in / duration numbers */
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      audioCtxRef.current = ctx;
+      const src = ctx.createMediaStreamSource(stream);
+      const an = ctx.createAnalyser();
+      an.fftSize = 1024;
+      src.connect(an);
+      const buf = new Float32Array(an.fftSize);
+      const tick = () => {
+        an.getFloatTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+        const rms = Math.sqrt(sum / buf.length);
+        setLevel(Math.min(1, rms * 12));
+        if (rms > 0.012) {
+          if (!onsetRef.current) onsetRef.current = Date.now();
+          lastVoiceRef.current = Date.now();
+        }
+        rafRef.current = requestAnimationFrame(tick);
+      };
+      tick();
+    } catch (e) {
+      setMicError("Microphone unavailable in this frame. Switch to typing mode below.");
+    }
+
+    /* transcript */
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      setMicError("This browser has no speech recognition. Use typing mode, or open the app in Chrome.");
+      return;
+    }
+    try {
+      const rec = new SR();
+      rec.lang = "en-US";
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.onresult = (e) => {
+        let intr = "";
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const r = e.results[i];
+          if (r.isFinal) { finalRef.current += (finalRef.current ? " " : "") + r[0].transcript.trim(); segmentsRef.current++; }
+          else intr += r[0].transcript;
+        }
+        setInterim(intr);
+      };
+      rec.onerror = (e) => {
+        if (e.error === "not-allowed" || e.error === "service-not-allowed")
+          setMicError("Microphone permission was blocked. Use typing mode, or run the file in Chrome directly.");
+      };
+      recogRef.current = rec;
+      rec.start();
+    } catch {
+      setMicError("Speech recognition failed to start. Typing mode still works.");
+    }
+  }, [item, settings, finishItem, beep]);
+
+  /* ---- play the prompt ---- */
+  const playItem = useCallback(() => {
+    setCurrent(null);
+    setMicError("");
+    if (!window.speechSynthesis) { setMicError("This browser cannot play the prompt audio."); return; }
+    window.speechSynthesis.cancel();
+    setPhase(PHASE.PLAYING);
+    const v0 = enVoices.find((x) => x.voiceURI === settings.voiceURI) || enVoices[0];
+    if (settings.speakIntro && itemIdx === 0) {
+      const intro = new SpeechSynthesisUtterance(scenario.context + " Listen to the speaker and repeat what they say. Repeat only once.");
+      if (v0) intro.voice = v0;
+      intro.rate = settings.rate;
+      window.speechSynthesis.speak(intro);
+    }
+    const u = new SpeechSynthesisUtterance(item.text);
+    const v = enVoices.find((x) => x.voiceURI === settings.voiceURI) || enVoices[0];
+    if (v) u.voice = v;
+    u.rate = settings.rate;
+    u.pitch = 1;
+    const t0 = Date.now();
+    u.onend = () => {
+      audioMsRef.current = Date.now() - t0;
+      setPhase(PHASE.GAP);
+      setTimeout(() => { beep(); startRecording(); }, settings.gapMs);
+    };
+    u.onerror = () => { setMicError("Audio playback failed. Try a different voice in settings."); setPhase(PHASE.IDLE); };
+    window.speechSynthesis.speak(u);
+  }, [item, itemIdx, scenario, enVoices, settings, beep, startRecording]);
+
+  const next = () => {
+    if (itemIdx + 1 >= items.length) {
+      setPhase(PHASE.DONE);
+    } else {
+      setItemIdx((i) => i + 1);
+      setPhase(PHASE.IDLE);
+      setCurrent(null);
+    }
+  };
+
+  const restartSet = () => {
+    setItemIdx(0); setResults([]); setCurrent(null); setPhase(PHASE.IDLE);
+  };
+
+  // save when the set completes
+  useEffect(() => {
+    if (phase === PHASE.DONE && results.length) {
+      onFinish([...attempts, ...results]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
+  const setScore = results.reduce((a, r) => a + (r.score || 0), 0);
+
+  return (
+    <main className="drill">
+      {/* setup bar */}
+      <section className="setup">
+        <label className="field">
+          <span>Scenario</span>
+          <select value={scenarioIdx} onChange={(e) => { setScenarioIdx(+e.target.value); restartSet(); }}>
+            {SCENARIOS.map((s, i) => <option key={s.id} value={i}>{s.title}</option>)}
+          </select>
+        </label>
+        <label className="field">
+          <span>Response</span>
+          <select value={settings.mode} onChange={(e) => updateSettings({ mode: e.target.value })}>
+            <option value="speak">Speak</option>
+            <option value="type">Type (silent)</option>
+          </select>
+        </label>
+        <label className="field">
+          <span>Beep gap</span>
+          <select value={settings.gapMs} onChange={(e) => updateSettings({ gapMs: +e.target.value })}>
+            {[500, 750, 1000, 1500, 2000, 3000].map((g) => <option key={g} value={g}>{g / 1000}s</option>)}
+          </select>
+        </label>
+        <label className="field">
+          <span>Voice</span>
+          <select value={settings.voiceURI} onChange={(e) => updateSettings({ voiceURI: e.target.value })}>
+            <option value="">Default English</option>
+            {enVoices.map((v) => <option key={v.voiceURI} value={v.voiceURI}>{v.name} ({v.lang})</option>)}
+          </select>
+        </label>
+        <label className="field">
+          <span>Focus</span>
+          <select value={settings.focus} onChange={(e) => { updateSettings({ focus: e.target.value }); restartSet(); }}>
+            <option value="all">All seven (A1 → C2)</option>
+            <option value="upper">Items 5–7 · relative, nominal, embedded</option>
+            <option value="c2">Item 7 only · C2 embedded</option>
+            <option value="mid">Items 3–5 · compound, adverbial, relative</option>
+          </select>
+        </label>
+      </section>
+
+      {settings.mode === "speak" && micError && (
+        <div className="micnote">
+          <strong>Microphone unavailable.</strong>
+          <span>{micError} Chrome or Edge on an https page (or localhost) is the reliable combination. Typing mode scores recall identically — only the delivery diagnostics drop out.</span>
+        </div>
+      )}
+
+      {/* test screen */}
+      <section className="screen">
+        <div className="screen-head">
+          <span className="scenario-name">{scenario.title}</span>
+          <span className="counter">
+            Sentence {itemIdx + 1} of {items.length} · item {item.i + 1} · {item.level} · {WINDOWS[item.i]}s
+          </span>
+        </div>
+
+        <div className="picture">
+          <Scene id={scenario.id} label={scenario.context} step={itemIdx} steps={items.length} />
+        </div>
+        <p className="context">{scenario.context}</p>
+
+        <div className="stage" data-phase={phase}>
+          {phase === PHASE.IDLE && (
+            <>
+              <p className="instruction">You will hear the sentence once. After the beep, repeat it.</p>
+              <button className="primary" onClick={playItem}>Play sentence {itemIdx + 1}</button>
+            </>
+          )}
+
+          {phase === PHASE.PLAYING && <p className="live">Listening — audio plays once<span className="dots" /></p>}
+          {phase === PHASE.GAP && <p className="live">Wait for the beep</p>}
+
+          {phase === PHASE.RECORD && (
+            <div className="recording">
+              <div className="clock">
+                <span className="clock-num">{(remaining / 1000).toFixed(1)}</span>
+                <span className="clock-unit">s left</span>
+                <div className="clock-bar"><i style={{ width: `${(remaining / item.windowMs) * 100}%` }} /></div>
+              </div>
+              {settings.mode === "speak" ? (
+                <>
+                  <div className="meter" aria-hidden><i style={{ transform: `scaleX(${0.05 + level})` }} /></div>
+                  <p className="interim">{interim || finalRef.current || "Speak now."}</p>
+                  <button className="ghost" onClick={() => finishItem()}>Done</button>
+                </>
+              ) : (
+                <>
+                  <textarea
+                    ref={inputRef}
+                    className="typebox"
+                    value={typed}
+                    spellCheck={false}
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    autoComplete="off"
+                    placeholder="Type the sentence exactly as you heard it"
+                    onChange={(e) => { if (!firstKeyRef.current) firstKeyRef.current = Date.now(); typedRef.current = e.target.value; setTyped(e.target.value); }}
+                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); finishItem(e.currentTarget.value); } }}
+                  />
+                  <button className="ghost" onClick={() => finishItem()}>Submit (Enter)</button>
+                </>
+              )}
+              {micError && <p className="warn">{micError}</p>}
+            </div>
+          )}
+
+          {phase === PHASE.REVIEW && current && <ItemReview r={current} onNext={next} last={itemIdx + 1 >= items.length} />}
+
+          {phase === PHASE.DONE && (
+            <SetSummary results={results} onAgain={restartSet} />
+          )}
+        </div>
+      </section>
+
+      {results.length > 0 && phase !== PHASE.DONE && (
+        <div className="runstrip">
+          {results.map((r, i) => <ScorePip key={i} n={r.score} />)}
+          <span className="runstrip-total">{setScore}/{results.length * 5} so far</span>
+        </div>
+      )}
+    </main>
+  );
+}
+
+/* ---------- per-item review ---------- */
+
+function ItemReview({ r, onNext, last }) {
+  return (
+    <div className="review">
+      <div className="review-head">
+        <div className="band" data-band={r.score}>
+          <span className="band-num">{r.score}</span>
+          <span className="band-max">/5</span>
+        </div>
+        <div>
+          <p className="band-text">{RUBRIC[r.score]}</p>
+          {r.flags?.length > 0 && (
+            <p className="band-penalty">
+              Delivery notes (not scored by ETS on this task): {r.flags.join(", ")}.
+            </p>
+          )}
+          {r.truncated && <p className="band-penalty">You stopped short of the full sentence — that is the 3/2 boundary.</p>}
+        </div>
+      </div>
+
+      <div className="structure">
+        <span className="struct-tag">{r.level}</span>
+        <span className="struct-name">{STRUCTURE[r.structure]?.label}</span>
+        <p className="struct-hint">{STRUCTURE[r.structure]?.hint}</p>
+      </div>
+
+      <h3 className="sub">What you said against the prompt</h3>
+      <DiffView ops={r.ops} />
+      <div className="key">
+        <span><i className="sw sw-ok" />correct</span>
+        <span><i className="sw sw-func" />function word lost</span>
+        <span><i className="sw sw-content" />content word lost</span>
+        <span><i className="sw sw-order" />order changed</span>
+        <span><i className="sw sw-ins" />added</span>
+      </div>
+
+      <TimingTape audioMs={r.audioMs} gapMs={r.gapMs} leadInMs={r.leadInMs} speechMs={r.speechMs} windowMs={r.windowMs} />
+
+      <div className="metrics">
+        <Metric label="Words" value={r.words} />
+        <Metric label="Syllables" value={r.syllables} />
+        <Metric label="Word accuracy" value={Math.round(r.overallAcc * 100)} unit="%" tone={r.overallAcc === 1 ? "good" : r.overallAcc > 0.85 ? "warn" : "bad"} />
+        <Metric label="Content accuracy" value={Math.round(r.contentAcc * 100)} unit="%" tone={r.contentAcc === 1 ? "good" : r.contentAcc > 0.85 ? "warn" : "bad"} />
+        <Metric label={r.mode === "speak" ? "Lead-in" : "Recall delay"} value={r.leadInMs == null ? "—" : (r.leadInMs / 1000).toFixed(2)} unit="s" tone={r.leadInMs == null ? "neutral" : r.leadInMs < 800 ? "good" : r.leadInMs < 2000 ? "warn" : "bad"} />
+        <Metric
+          label="Your rate"
+          value={r.speechMs && r.syllables ? (r.syllables / (r.speechMs / 1000)).toFixed(1) : "—"}
+          unit=" syl/s"
+          tone="neutral"
+        />
+      </div>
+
+      <details className="reveal">
+        <summary>Show the prompt as text</summary>
+        <p className="prompt-text">{r.text}</p>
+        <p className="prompt-heard"><strong>Heard as:</strong> {r.transcript || "(nothing captured)"}</p>
+      </details>
+
+      <button className="primary" onClick={onNext}>{last ? "Finish set" : "Next sentence"}</button>
+    </div>
+  );
+}
+
+/* ---------- set summary ---------- */
+
+function SetSummary({ results, onAgain }) {
+  const total = results.reduce((a, r) => a + r.score, 0);
+  const max = results.length * 5;
+  const avg = total / results.length;
+  const exact = results.filter((r) => r.exact).length;
+  const meanLead = results.filter((r) => r.leadInMs != null);
+  const lead = meanLead.length ? meanLead.reduce((a, r) => a + r.leadInMs, 0) / meanLead.length : null;
+
+  return (
+    <div className="summary">
+      <p className="summary-score">{total}<span>/{max}</span></p>
+      <p className="summary-line">Mean {avg.toFixed(1)} per sentence · {exact} exact of {results.length}</p>
+      <div className="runstrip">{results.map((r, i) => <ScorePip key={i} n={r.score} />)}</div>
+      {lead != null && <p className="summary-line">Average lead-in {(lead / 1000).toFixed(2)}s{lead > 1200 ? " — you are rehearsing before you speak. Start on the beep." : ""}</p>}
+      <p className="summary-note">
+        Saved to your log. Run at least three sets before asking for a report — trends need data.
+      </p>
+      <button className="primary" onClick={onAgain}>Run the set again</button>
+    </div>
+  );
+}
+
+/* ============================================================
+   LOG
+   ============================================================ */
+
+function Log({ attempts, onClear }) {
+  const [open, setOpen] = useState(null);
+  const recent = [...attempts].reverse();
+  if (!attempts.length)
+    return <main className="empty"><p>No attempts yet. Run a set in the Drill tab and it will appear here.</p></main>;
+
+  return (
+    <main className="log">
+      <div className="log-head">
+        <p>{attempts.length} attempts recorded</p>
+        <button className="ghost small" onClick={() => { if (confirm("Delete all saved attempts?")) onClear(); }}>Clear history</button>
+      </div>
+      <ul className="log-list">
+        {recent.slice(0, 120).map((r, i) => (
+          <li key={r.ts + "-" + i}>
+            <button className="log-row" onClick={() => setOpen(open === i ? null : i)}>
+              <ScorePip n={r.score} />
+              <span className="log-text">{r.text}</span>
+              <span className="log-meta">{r.mode === "type" ? "typed" : "spoken"} · item {r.itemIndex + 1} · {r.words}w</span>
+            </button>
+            {open === i && (
+              <div className="log-detail">
+                <DiffView ops={r.opsLite.map((o) => ({
+                  op: o.op,
+                  ref: o.r ? { raw: o.r, norm: normWord(o.r) } : null,
+                  hyp: o.h ? { raw: o.h, norm: normWord(o.h) } : null,
+                }))} />
+                <p className="log-sub">
+                  lead-in {r.leadInMs == null ? "—" : (r.leadInMs / 1000).toFixed(2) + "s"} ·
+                  {" "}word accuracy {Math.round(r.overallAcc * 100)}% ·
+                  {" "}{new Date(r.ts).toLocaleString()}
+                </p>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </main>
+  );
+}
+
+/* ============================================================
+   REPORT
+   ============================================================ */
+
+function aggregate(attempts) {
+  const n = attempts.length;
+  if (!n) return null;
+  const byPos = {};
+  attempts.forEach((a) => {
+    (byPos[a.itemIndex] ||= []).push(a.score);
+  });
+  const positionMeans = Object.entries(byPos)
+    .map(([k, v]) => ({ item: +k + 1, mean: +(v.reduce((x, y) => x + y, 0) / v.length).toFixed(2), n: v.length }))
+    .sort((a, b) => a.item - b.item);
+
+  const lossThirds = { start: 0, middle: 0, end: 0 };
+  let contentLost = 0, funcLost = 0, inserted = 0, orderChanged = 0;
+  const lostWords = {};
+
+  attempts.forEach((a) => {
+    (a.lossPositions || []).forEach((p) => {
+      if (p < 0.34) lossThirds.start++; else if (p < 0.67) lossThirds.middle++; else lossThirds.end++;
+    });
+    contentLost += a.contentErrors || 0;
+    funcLost += a.functionErrors || 0;
+    inserted += a.insertions || 0;
+    orderChanged += a.orderErrors || 0;
+    (a.opsLite || []).forEach((o) => {
+      if ((o.op === "D" || o.op === "S") && o.r) lostWords[o.r.toLowerCase()] = (lostWords[o.r.toLowerCase()] || 0) + 1;
+    });
+  });
+
+  const byStruct = {};
+  attempts.forEach((a) => { if (a.structure) (byStruct[a.structure] ||= []).push(a.score); });
+  const structureMeans = Object.keys(STRUCTURE)
+    .filter((k) => byStruct[k])
+    .map((k) => ({ key: k, label: STRUCTURE[k].label, n: byStruct[k].length,
+                   mean: +(byStruct[k].reduce((x, y) => x + y, 0) / byStruct[k].length).toFixed(2) }));
+
+  const buckets = [
+    { label: "≤8 words", test: (a) => a.words <= 8 },
+    { label: "9–12 words", test: (a) => a.words > 8 && a.words <= 12 },
+    { label: "13–16 words", test: (a) => a.words > 12 && a.words <= 16 },
+    { label: "17+ words", test: (a) => a.words > 16 },
+  ].map((b) => {
+    const s = attempts.filter(b.test);
+    return { label: b.label, n: s.length, mean: s.length ? +(s.reduce((x, y) => x + y.score, 0) / s.length).toFixed(2) : null };
+  });
+
+  const spoken = attempts.filter((a) => a.mode === "speak");
+  const typedA = attempts.filter((a) => a.mode === "type");
+  const mean = (arr) => (arr.length ? +(arr.reduce((x, y) => x + y.score, 0) / arr.length).toFixed(2) : null);
+  const leads = spoken.filter((a) => a.leadInMs != null).map((a) => a.leadInMs);
+
+  return {
+    n,
+    overallMean: +(attempts.reduce((a, b) => a + b.score, 0) / n).toFixed(2),
+    exactRate: +((attempts.filter((a) => a.exact).length / n) * 100).toFixed(0),
+    positionMeans,
+    structureMeans,
+    buckets,
+    lossThirds,
+    contentLost, funcLost, inserted, orderChanged,
+    spokenMean: mean(spoken), typedMean: mean(typedA),
+    spokenN: spoken.length, typedN: typedA.length,
+    meanLeadInMs: leads.length ? Math.round(leads.reduce((a, b) => a + b, 0) / leads.length) : null,
+    slowStarts: leads.filter((l) => l > 2000).length,
+    topLostWords: Object.entries(lostWords).sort((a, b) => b[1] - a[1]).slice(0, 12),
+  };
+}
+
+function Report({ attempts }) {
+  const agg = useMemo(() => aggregate(attempts), [attempts]);
+  const [ai, setAi] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState("");
+
+  if (!agg) return <main className="empty"><p>No data yet. The report needs at least a full set of seven.</p></main>;
+
+  const maxBar = 5;
+
+  const askAI = async () => {
+    setLoading(true); setErr(""); setAi("");
+    try {
+      const recentErrors = attempts.slice(-60).filter((a) => !a.exact).slice(-25).map((a) => ({
+        prompt: a.text,
+        structure: a.structure,
+        said: a.transcript,
+        score: a.score,
+        mode: a.mode,
+        leadInMs: a.leadInMs,
+      }));
+      const key = localStorage.getItem("anthropic-key") || "";
+      if (!key) { setErr("Paste an Anthropic API key below to generate the written analysis. Everything else works without one."); setLoading(false); return; }
+      const res = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-api-key": key,
+                   "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
+        body: JSON.stringify({
+          model: "claude-sonnet-4-6",
+          max_tokens: 1000,
+          messages: [{
+            role: "user",
+            content:
+`You are analysing practice data for a student drilling the TOEFL iBT 2026 Speaking Task 1 (Listen and Repeat). Each item is scored 0-5: 5 requires an exact repetition, 4 means only function words or word order slipped, 3 means a content word was lost, below that means fragmentation. Lead-in is the silence between the beep and the first word; anything over about 1 second is wasted score on a fluency measure.
+
+The task ladder is syntactic: simple clause \u2192 modal/contraction \u2192 compound verb \u2192 dependent clause \u2192 relative clause \u2192 complex nominal phrase \u2192 multiple embedding. Use structureMeans to say which structure breaks down, not just which length.\n\nAggregate statistics (JSON):
+${JSON.stringify(agg, null, 1)}
+
+Recent imperfect attempts (JSON):
+${JSON.stringify(recentErrors, null, 1)}
+
+Write a diagnostic report in British English, under 400 words, no preamble. Cover, as plain prose with short headings:
+1. The single dominant failure mode, named precisely, with the evidence from the numbers.
+2. Whether the failure is memory span, chunking, semantic-versus-surface encoding, or delivery — and how you can tell these apart from this data.
+3. Two specific drills for the next week, each tied to what the data shows.
+4. One thing that looks like a problem but is not, if applicable.
+Be direct. Do not pad. Do not congratulate. If the data is too thin to support a conclusion, say so.`
+          }],
+        }),
+      });
+      const data = await res.json();
+      const text = (data.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n").trim();
+      if (!text) throw new Error("empty");
+      setAi(text);
+    } catch {
+      setErr("The analysis call failed. The local statistics below are unaffected.");
+    } finally { setLoading(false); }
+  };
+
+  return (
+    <main className="report">
+      <div className="stat-row">
+        <Metric label="Attempts" value={agg.n} />
+        <Metric label="Mean score" value={agg.overallMean} unit="/5" tone={agg.overallMean >= 4.5 ? "good" : agg.overallMean >= 3.5 ? "warn" : "bad"} />
+        <Metric label="Exact repetitions" value={agg.exactRate} unit="%" tone={agg.exactRate >= 60 ? "good" : agg.exactRate >= 35 ? "warn" : "bad"} />
+        <Metric label="Mean lead-in" value={agg.meanLeadInMs == null ? "—" : (agg.meanLeadInMs / 1000).toFixed(2)} unit="s" tone={agg.meanLeadInMs == null ? "neutral" : agg.meanLeadInMs < 800 ? "good" : agg.meanLeadInMs < 1500 ? "warn" : "bad"} />
+      </div>
+
+      <section className="panel">
+        <h2>Score by sentence length</h2>
+        <p className="panel-note">If the drop is here, the constraint is memory span rather than accuracy.</p>
+        <div className="bars">
+          {agg.buckets.map((b) => (
+            <div className="bar-row" key={b.label}>
+              <span className="bar-label">{b.label}</span>
+              <div className="bar-track"><i style={{ width: `${((b.mean || 0) / maxBar) * 100}%` }} /></div>
+              <span className="bar-val">{b.mean ?? "—"}{b.n ? ` (${b.n})` : ""}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="panel">
+        <h2>Score by sentence structure</h2>
+        <p className="panel-note">The ETS ladder is syntactic, not length-based. This tells you which structure breaks you, which is the thing you can actually drill.</p>
+        <div className="bars">
+          {agg.structureMeans.map((s) => (
+            <div className="bar-row bar-row-wide" key={s.key}>
+              <span className="bar-label">{s.label}</span>
+              <div className="bar-track"><i style={{ width: `${(s.mean / maxBar) * 100}%` }} /></div>
+              <span className="bar-val">{s.mean} ({s.n})</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="panel">
+        <h2>Score by item position</h2>
+        <div className="bars">
+          {agg.positionMeans.map((p) => (
+            <div className="bar-row" key={p.item}>
+              <span className="bar-label">Item {p.item}</span>
+              <div className="bar-track"><i style={{ width: `${(p.mean / maxBar) * 100}%` }} /></div>
+              <span className="bar-val">{p.mean} ({p.n})</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="panel">
+        <h2>Where the sentence breaks</h2>
+        <p className="panel-note">Losses at the end point to span. Losses in the middle point to chunking. Function-word losses point to encoding meaning instead of surface form.</p>
+        <div className="bars">
+          {[["First third", agg.lossThirds.start], ["Middle third", agg.lossThirds.middle], ["Final third", agg.lossThirds.end]].map(([label, v]) => {
+            const tot = agg.lossThirds.start + agg.lossThirds.middle + agg.lossThirds.end || 1;
+            return (
+              <div className="bar-row" key={label}>
+                <span className="bar-label">{label}</span>
+                <div className="bar-track"><i style={{ width: `${(v / tot) * 100}%` }} /></div>
+                <span className="bar-val">{v}</span>
+              </div>
+            );
+          })}
+        </div>
+        <div className="chipset">
+          <span className="chip">content words lost <b>{agg.contentLost}</b></span>
+          <span className="chip">function words lost <b>{agg.funcLost}</b></span>
+          <span className="chip">order changed <b>{agg.orderChanged}</b></span>
+          <span className="chip">words added <b>{agg.inserted}</b></span>
+          {agg.slowStarts > 0 && <span className="chip">slow starts <b>{agg.slowStarts}</b></span>}
+        </div>
+      </section>
+
+      {(agg.spokenN > 0 && agg.typedN > 0) && (
+        <section className="panel">
+          <h2>Spoken against typed</h2>
+          <p className="panel-note">
+            Typing removes pronunciation and delivery entirely. If typed scores are much higher, the problem is production, not recall. If they are the same, it is recall.
+          </p>
+          <div className="chipset">
+            <span className="chip">spoken <b>{agg.spokenMean}</b> ({agg.spokenN})</span>
+            <span className="chip">typed <b>{agg.typedMean}</b> ({agg.typedN})</span>
+          </div>
+        </section>
+      )}
+
+      {agg.topLostWords.length > 0 && (
+        <section className="panel">
+          <h2>Words you lose most often</h2>
+          <div className="chipset">
+            {agg.topLostWords.map(([w, c]) => <span className="chip" key={w}>{w} <b>{c}</b></span>)}
+          </div>
+        </section>
+      )}
+
+      <section className="panel panel-ai">
+        <h2>Written analysis</h2>
+        <p className="panel-note">Sends the aggregate figures and your recent imperfect attempts for a diagnosis.</p>
+        <button className="primary" onClick={askAI} disabled={loading || agg.n < 7}>
+          {loading ? "Analysing…" : agg.n < 7 ? "Needs at least 7 attempts" : "Write the analysis"}
+        </button>
+        {err && <p className="warn">{err}</p>}
+        <label className="field" style={{ marginTop: 10 }}>
+          <span>Anthropic API key (kept in this browser only)</span>
+          <input type="password" defaultValue={localStorage.getItem("anthropic-key") || ""}
+            onChange={(e) => localStorage.setItem("anthropic-key", e.target.value.trim())}
+            placeholder="sk-ant-..." className="keybox" />
+        </label>
+        {ai && <div className="ai-out">{ai.split("\n").filter(Boolean).map((line, i) => <p key={i}>{line}</p>)}</div>}
+      </section>
+    </main>
+  );
+}
+
+/* ============================================================
+   FORMAT NOTES
+   ============================================================ */
+
+function Spec() {
+  return (
+    <main className="spec">
+      <section className="panel">
+        <h2>What the task is</h2>
+        <p>Seven sentences inside one scenario, set in an academic or campus-life context. The scenario gives you a reason to be listening. A picture of the setting sits on screen, and as you move through the sentences the view moves to related parts of it. After each sentence there is a pause, then you repeat exactly what was said. Each sentence gets a maximum of 8 to 12 seconds.</p>
+        <p className="panel-note">Source: ETS, <em>Updated TOEFL iBT Test Overview</em> (2025), Speaking sample tasks.</p>
+      </section>
+
+      <section className="panel">
+        <h2>How long the sentences actually are</h2>
+        <p>Shorter than most people assume. The official sample scenario runs 6, 9, 11, 12, 9, 11 and 13 words. Item 5 is <em>shorter</em> than item 4. Length is not the ladder.</p>
+        <table className="spec-table">
+          <thead><tr><th>Item</th><th>Structure in the official set</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>simple declarative</td></tr>
+            <tr><td>2</td><td>coordinated list</td></tr>
+            <tr><td>3</td><td>modal + adverbial of place</td></tr>
+            <tr><td>4</td><td>imperative plus a coordinated prohibition</td></tr>
+            <tr><td>5</td><td>non-finite complement (avoid / consider / try + -ing)</td></tr>
+            <tr><td>6</td><td>fronted prepositional phrase + compound object</td></tr>
+            <tr><td>7</td><td>subject split from its verb by an embedded modifier</td></tr>
+          </tbody>
+        </table>
+        <p className="panel-note">Item 7 in the official set holds a subject open across an embedded participial phrase before the verb arrives. That, not word count, is what makes the last item hard.</p>
+      </section>
+
+      <section className="panel">
+        <h2>How each item is scored, 0 to 5</h2>
+        <ul className="rubric-list">
+          {[5, 4, 3, 2, 1, 0].map((n) => (
+            <li key={n}><ScorePip n={n} /><span>{RUBRIC[n]}</span></li>
+          ))}
+        </ul>
+        <p className="panel-note">Two boundaries carry the weight. Only an exact repetition reaches 5. The 3/2 line is whether what you produced is still a full sentence — repeating the opening and then stopping is a 2, however accurate the opening was.</p>
+      </section>
+
+      <section className="panel">
+        <h2>What is not penalised</h2>
+        <p>Your accent. The task bands on accurate repetition and clear intelligibility. Self-correction is explicitly tolerated at band 4, provided you finish the response. Silence is the worst outcome: a complete but imperfect attempt beats a clean half followed by a pause.</p>
+      </section>
+
+      <section className="panel">
+        <h2>Why fluent speakers lose points here</h2>
+        <p>The underlying skill is phonological memory. Raw sound fades in roughly two seconds unless you keep it alive by rehearsing it. A six-word sentence fits inside that window; a thirteen-word sentence with an embedded modifier does not. You get through it by grouping words into stress-chunks that point at patterns you already know, so most of the sentence is rebuilt from language knowledge rather than held as fresh audio.</p>
+        <p>The trap for a strong speaker is paraphrase. You reword what you heard into your own phrasing without noticing. The scorer checks against the exact prompt, so a fluent reworded version registers as changed words.</p>
+      </section>
+
+      <section className="panel">
+        <h2>How this trainer scores you, and where it differs</h2>
+        <p>Your response is aligned word by word against the prompt by edit distance, then every error is classified: content word missing, content word swapped for a related word, function word, tense or number marker, transposition, insertion. Those map onto the published band descriptors, including the allowances at band 4 for a single content word in a longer sentence and for a tense or number slip.</p>
+        <p className="panel-note">Delivery is measured but deliberately not scored. Lead-in latency and speaking rate are shown as diagnostics because they are worth training, but the published guide for this task bands on repeat accuracy and intelligibility, and it permits self-correction. An earlier version of this app docked a band for a slow start; that was an invention, and it has been removed.</p>
+      </section>
+    </main>
+  );
+}
+
+/* ============================================================
+   STYLES
+   ============================================================ */
+
+const CSS = `
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap');
+
+.app{
+  --paper:#E7EBEA; --paper2:#F4F6F5; --ink:#111D1C; --ink60:#4C5C5A;
+  --teal:#0E6E64; --teal-soft:#CFE2DE; --sand:#E4DCC8;
+  --sig:#C8371F; --amber:#B07D10; --violet:#5B4B8A;
+  --line:#B9C4C2;
+  background:var(--paper); color:var(--ink);
+  font-family:'IBM Plex Sans',system-ui,sans-serif;
+  min-height:100vh; padding:24px 18px 64px;
+}
+.app *{box-sizing:border-box}
+.app h1,.app h2,.app h3{font-family:'Space Grotesk',sans-serif;margin:0}
+.masthead{max-width:820px;margin:0 auto 22px;display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;justify-content:space-between;border-bottom:2px solid var(--ink);padding-bottom:12px}
+.eyebrow{font-family:'IBM Plex Mono',monospace;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--teal);margin:0 0 4px}
+.masthead h1{font-size:34px;letter-spacing:-.02em;line-height:1}
+.tabs{display:flex;gap:2px}
+.tab{font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:.08em;text-transform:uppercase;padding:7px 12px;border:1.5px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer;border-radius:0}
+.tab.on{background:var(--ink);color:var(--paper2)}
+.tab:focus-visible,.app button:focus-visible,.app select:focus-visible,.app textarea:focus-visible{outline:2.5px solid var(--sig);outline-offset:2px}
+.loading,.empty{max-width:820px;margin:60px auto;text-align:center;color:var(--ink60)}
+
+/* setup */
+.drill,.log,.report,.spec{max-width:820px;margin:0 auto}
+.setup{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:18px;padding:12px 14px;background:var(--paper2);border:1px solid var(--line)}
+.field{display:flex;flex-direction:column;gap:4px;font-size:11px}
+.field>span{font-family:'IBM Plex Mono',monospace;letter-spacing:.07em;text-transform:uppercase;color:var(--ink60);font-size:9.5px}
+.field select{font-family:'IBM Plex Sans',sans-serif;font-size:13px;padding:5px 7px;border:1.5px solid var(--ink);background:var(--paper2);color:var(--ink);border-radius:0;max-width:210px}
+.field.check{flex-direction:row;align-items:center;gap:7px;align-self:flex-end;padding-bottom:6px}
+.field.check span{font-size:11px;text-transform:none;letter-spacing:0;color:var(--ink)}
+
+/* test screen */
+.screen{border:2px solid var(--ink);background:var(--paper2)}
+.screen-head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 14px;background:var(--ink);color:var(--paper2);font-family:'IBM Plex Mono',monospace;font-size:10.5px;letter-spacing:.05em}
+.scenario-name{text-transform:uppercase;letter-spacing:.1em}
+.picture{background:var(--paper);border-bottom:1px solid var(--line);padding:16px;display:flex;justify-content:center}
+.scene{margin:0;width:100%;max-width:452px;line-height:0}
+.scene{overflow:hidden;border:2px solid var(--ink)}
+.scene-pan{transition:transform .7s cubic-bezier(.4,0,.2,1);line-height:0}
+.scene svg{width:100%;height:auto;display:block}
+.context{margin:0;padding:10px 20px 14px;font-size:13px;color:var(--ink60);border-bottom:1px solid var(--line);font-style:italic}
+.stage{padding:22px 20px 26px;text-align:center;min-height:210px;display:flex;flex-direction:column;justify-content:center;gap:14px}
+.stage[data-phase="review"],.stage[data-phase="done"]{text-align:left}
+.instruction{margin:0;font-size:14px;color:var(--ink60)}
+.live{font-family:'Space Grotesk',sans-serif;font-size:20px;margin:0;color:var(--teal)}
+.dots::after{content:'';animation:dots 1.2s steps(4,end) infinite}
+@keyframes dots{0%{content:''}25%{content:'.'}50%{content:'..'}75%{content:'...'}}
+
+.primary{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:15px;padding:12px 22px;background:var(--ink);color:var(--paper2);border:none;cursor:pointer;letter-spacing:.01em;align-self:center;border-radius:0}
+.stage[data-phase="review"] .primary,.stage[data-phase="done"] .primary{align-self:flex-start}
+.primary:disabled{background:var(--line);color:var(--ink60);cursor:not-allowed}
+.ghost{font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:.08em;text-transform:uppercase;padding:8px 14px;background:transparent;border:1.5px solid var(--ink);cursor:pointer;color:var(--ink);align-self:center;border-radius:0}
+.ghost.small{padding:5px 9px;font-size:10px}
+
+/* recording */
+.recording{display:flex;flex-direction:column;gap:12px;align-items:center}
+.clock{display:flex;flex-direction:column;align-items:center;gap:5px;width:100%;max-width:300px}
+.clock-num{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:48px;line-height:1;color:var(--sig);font-variant-numeric:tabular-nums}
+.clock-unit{font-family:'IBM Plex Mono',monospace;font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink60)}
+.clock-bar{width:100%;height:5px;background:var(--line)}
+.clock-bar i{display:block;height:100%;background:var(--sig);transition:width .06s linear}
+.meter{width:220px;height:3px;background:var(--line);overflow:hidden}
+.meter i{display:block;height:100%;background:var(--teal);transform-origin:left center;transition:transform .07s}
+.interim{font-family:'IBM Plex Mono',monospace;font-size:13px;color:var(--ink60);min-height:20px;margin:0;max-width:520px}
+.typebox{width:100%;max-width:560px;min-height:80px;font-family:'IBM Plex Sans',sans-serif;font-size:15px;padding:11px;border:1.5px solid var(--ink);background:var(--paper);color:var(--ink);resize:vertical;border-radius:0}
+.warn{color:var(--sig);font-size:12.5px;margin:0;max-width:520px}
+
+/* review */
+.review{display:flex;flex-direction:column;gap:16px;width:100%}
+.review-head{display:flex;gap:16px;align-items:flex-start}
+.band{display:flex;align-items:baseline;border:2px solid var(--ink);padding:6px 12px;background:var(--paper)}
+.band-num{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:38px;line-height:1}
+.band-max{font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--ink60);margin-left:2px}
+.band[data-band="5"]{border-color:var(--teal);color:var(--teal)}
+.band[data-band="4"]{border-color:var(--amber);color:var(--amber)}
+.band[data-band="3"],.band[data-band="2"],.band[data-band="1"],.band[data-band="0"]{border-color:var(--sig);color:var(--sig)}
+.band-text{margin:0;font-size:14.5px;line-height:1.5}
+.band-penalty{margin:6px 0 0;font-size:12.5px;color:var(--sig);font-family:'IBM Plex Mono',monospace}
+.sub{font-family:'IBM Plex Mono',monospace;font-size:10px;letter-spacing:.13em;text-transform:uppercase;color:var(--ink60);margin:0}
+
+.micnote{display:flex;flex-direction:column;gap:5px;border:1.5px solid var(--sig);background:#F9E7E2;padding:11px 13px;margin-bottom:14px;font-size:12.5px;line-height:1.55}
+.micnote strong{font-family:'Space Grotesk',sans-serif;font-size:13px;color:var(--sig)}
+.micnote code{font-family:'IBM Plex Mono',monospace;font-size:11.5px;background:var(--paper2);padding:1px 4px;border:1px solid var(--line)}
+.structure{border-left:3px solid var(--teal);padding-left:11px}
+.struct-tag{font-family:'IBM Plex Mono',monospace;font-size:10px;letter-spacing:.1em;background:var(--teal);color:var(--paper2);padding:2px 6px;margin-right:8px}
+.struct-name{font-family:'Space Grotesk',sans-serif;font-size:14px;font-weight:700}
+.struct-hint{margin:5px 0 0;font-size:12.5px;color:var(--ink60);line-height:1.5}
+.bar-row-wide{grid-template-columns:150px 1fr 62px}
+
+/* diff */
+.diff{font-size:19px;line-height:2;margin:0;letter-spacing:-.005em}
+.w{padding:1px 3px;margin-right:2px;display:inline-block}
+.w-ok{color:var(--ink)}
+.w-miss-func,.w-sub-func{color:var(--amber);border-bottom:2px solid var(--amber)}
+.w-miss-content,.w-sub-content{color:var(--sig);background:#F6DED9;border-bottom:2px solid var(--sig)}
+.w-order{color:var(--violet);border-bottom:2px dashed var(--violet)}
+.w-ins{color:var(--ink60);text-decoration:line-through;font-style:italic;opacity:.75}
+.said{font-family:'IBM Plex Mono',monospace;font-size:11px;font-style:normal;display:block;line-height:1.1;opacity:.85}
+.key,.tape-legend{display:flex;flex-wrap:wrap;gap:12px;font-family:'IBM Plex Mono',monospace;font-size:10px;letter-spacing:.05em;color:var(--ink60);text-transform:uppercase}
+.key span,.tape-legend span{display:inline-flex;align-items:center;gap:5px}
+.sw{width:10px;height:10px;display:inline-block;border:1px solid var(--ink)}
+.sw-ok{background:var(--ink)} .sw-func{background:var(--amber)} .sw-content{background:var(--sig)}
+.sw-order{background:var(--violet)} .sw-ins{background:transparent}
+.sw-audio{background:var(--teal-soft)} .sw-lead{background:var(--sig)} .sw-speech{background:var(--teal)} .sw-unused{background:var(--line)}
+
+/* timing tape — signature */
+.tape{display:flex;flex-direction:column;gap:7px}
+.tape-track{display:flex;height:30px;border:1.5px solid var(--ink);background:var(--paper)}
+.seg{position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.seg span{font-family:'IBM Plex Mono',monospace;font-size:9px;letter-spacing:.1em;text-transform:uppercase;white-space:nowrap}
+.seg-audio{background:var(--teal-soft);color:var(--ink)}
+.seg-gap{background:repeating-linear-gradient(45deg,var(--paper),var(--paper) 4px,var(--line) 4px,var(--line) 5px)}
+.seg-lead{background:var(--sig);color:#fff}
+.seg-speech{background:var(--teal);color:var(--paper2)}
+.seg-unused{background:var(--line)}
+
+/* metrics */
+.metrics,.stat-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:1px;background:var(--line);border:1px solid var(--line)}
+.metric{background:var(--paper2);padding:9px 11px;display:flex;flex-direction:column;gap:3px}
+.metric-label{font-family:'IBM Plex Mono',monospace;font-size:9px;letter-spacing:.09em;text-transform:uppercase;color:var(--ink60)}
+.metric-value{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:21px;font-variant-numeric:tabular-nums}
+.metric-value[data-tone="good"]{color:var(--teal)}
+.metric-value[data-tone="warn"]{color:var(--amber)}
+.metric-value[data-tone="bad"]{color:var(--sig)}
+.metric-unit{font-size:11px;font-weight:500;margin-left:2px;color:var(--ink60)}
+
+.reveal{border-top:1px solid var(--line);padding-top:10px}
+.reveal summary{font-family:'IBM Plex Mono',monospace;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;color:var(--ink60)}
+.prompt-text{font-size:17px;margin:9px 0 4px}
+.prompt-heard{font-family:'IBM Plex Mono',monospace;font-size:12.5px;color:var(--ink60);margin:0}
+
+/* runstrip + summary */
+.runstrip{display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-top:14px}
+.runstrip-total{font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--ink60);margin-left:6px}
+.pip{width:23px;height:23px;display:inline-flex;align-items:center;justify-content:center;font-family:'IBM Plex Mono',monospace;font-size:12px;border:1.5px solid var(--ink);background:var(--paper2);flex:none}
+.pip[data-band="5"]{background:var(--teal);color:var(--paper2);border-color:var(--teal)}
+.pip[data-band="4"]{background:var(--amber);color:#fff;border-color:var(--amber)}
+.pip[data-band="3"]{background:#F6DED9;color:var(--sig);border-color:var(--sig)}
+.pip[data-band="2"],.pip[data-band="1"],.pip[data-band="0"]{background:var(--sig);color:#fff;border-color:var(--sig)}
+.summary{display:flex;flex-direction:column;gap:10px;width:100%}
+.summary-score{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:58px;line-height:1;margin:0}
+.summary-score span{font-size:22px;color:var(--ink60)}
+.summary-line{margin:0;font-size:14px}
+.summary-note{margin:4px 0 0;font-size:12.5px;color:var(--ink60);border-left:2px solid var(--teal);padding-left:10px}
+
+/* log */
+.log-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;font-size:13px;color:var(--ink60)}
+.log-list{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+.log-list li{border-bottom:1px solid var(--line)}
+.log-row{display:flex;gap:11px;align-items:center;width:100%;text-align:left;background:transparent;border:none;padding:9px 4px;cursor:pointer;font-family:inherit;color:var(--ink)}
+.log-text{flex:1;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.log-meta{font-family:'IBM Plex Mono',monospace;font-size:10px;color:var(--ink60);white-space:nowrap}
+.log-detail{padding:6px 4px 16px}
+.log-detail .diff{font-size:15px;line-height:1.9}
+.log-sub{font-family:'IBM Plex Mono',monospace;font-size:10.5px;color:var(--ink60);margin:8px 0 0}
+
+/* panels */
+.panel{background:var(--paper2);border:1px solid var(--line);padding:16px 18px;margin-bottom:14px}
+.panel h2{font-size:16px;margin-bottom:6px;letter-spacing:-.01em}
+.panel p{font-size:14px;line-height:1.6;margin:0 0 8px}
+.panel-note{font-size:12.5px;color:var(--ink60);border-left:2px solid var(--teal);padding-left:10px;margin-bottom:12px}
+.bars{display:flex;flex-direction:column;gap:7px}
+.bar-row{display:grid;grid-template-columns:88px 1fr 62px;gap:9px;align-items:center}
+.bar-label{font-family:'IBM Plex Mono',monospace;font-size:10.5px;color:var(--ink60)}
+.bar-track{height:14px;background:var(--paper);border:1px solid var(--line)}
+.bar-track i{display:block;height:100%;background:var(--teal)}
+.bar-val{font-family:'IBM Plex Mono',monospace;font-size:11px;text-align:right}
+.chipset{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.chip{font-family:'IBM Plex Mono',monospace;font-size:11px;padding:4px 8px;border:1px solid var(--line);background:var(--paper)}
+.chip b{color:var(--sig)}
+.stat-row{margin-bottom:14px}
+.keybox{font-family:'IBM Plex Mono',monospace;font-size:12px;padding:6px 8px;border:1.5px solid var(--ink);background:var(--paper);max-width:340px;border-radius:0}
+.ai-out{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+.ai-out p{font-size:14px;line-height:1.65;margin:0 0 9px}
+.spec-table{width:100%;border-collapse:collapse;font-size:13.5px;margin-bottom:10px}
+.spec-table th{font-family:'IBM Plex Mono',monospace;font-size:9.5px;letter-spacing:.09em;text-transform:uppercase;text-align:left;color:var(--ink60);border-bottom:1.5px solid var(--ink);padding:5px 6px}
+.spec-table td{padding:6px;border-bottom:1px solid var(--line)}
+.rubric-list{list-style:none;margin:0 0 10px;padding:0;display:flex;flex-direction:column;gap:7px}
+.rubric-list li{display:flex;gap:10px;align-items:flex-start;font-size:13.5px;line-height:1.5}
+
+@media (max-width:640px){
+  .masthead h1{font-size:26px}
+  .stage{padding:18px 14px 20px}
+  .picture{padding:11px}
+  .diff{font-size:17px}
+  .bar-row{grid-template-columns:74px 1fr 54px}
+  .bar-row-wide{grid-template-columns:104px 1fr 50px}
+  .summary-score{font-size:44px}
+}
+@media (prefers-reduced-motion:reduce){
+  .app *{animation:none!important;transition:none!important}
+}
+`;
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
